@@ -123,7 +123,7 @@ function getGroupTabs(group) {
                 </button>
                 <a
                   v-if="tab.id === 'rushcar'"
-                  href="https://lvgzhy-phthonring.github.io/goofish-board/"
+                  href="https://lvgzhy-phtonring.github.io/goofish-board/"
                   target="_blank"
                   rel="noopener"
                   class="w-full text-left px-4 py-3 rounded-xl transition-all text-base font-bold flex items-center gap-3 text-gray-600 hover:bg-gray-50"
