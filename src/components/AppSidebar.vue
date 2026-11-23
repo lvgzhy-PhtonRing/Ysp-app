@@ -111,17 +111,28 @@ function getGroupTabs(group) {
             <div class="w-1 self-stretch bg-gray-200 rounded-full"></div>
             <!-- 组内 tabs -->
             <div class="flex-1 space-y-1">
-              <button
-                v-for="tab in getGroupTabs(group)"
-                :key="tab.id"
-                class="w-full text-left px-4 py-3 rounded-xl transition-all text-base font-bold flex items-center gap-3"
-                :style="getTabStyle(tab, currentTab)"
-                :disabled="isTabDisabled(tab)"
-                @click="handleSelect(tab)"
-              >
-                <i :class="(iconMap[tab.id] || 'fa-solid fa-circle') + ' w-5 text-center'" />
-                {{ tab.name }}
-              </button>
+              <template v-for="tab in getGroupTabs(group)" :key="tab.id">
+                <button
+                  class="w-full text-left px-4 py-3 rounded-xl transition-all text-base font-bold flex items-center gap-3"
+                  :style="getTabStyle(tab, currentTab)"
+                  :disabled="isTabDisabled(tab)"
+                  @click="handleSelect(tab)"
+                >
+                  <i :class="(iconMap[tab.id] || 'fa-solid fa-circle') + ' w-5 text-center'" />
+                  {{ tab.name }}
+                </button>
+                <a
+                  v-if="tab.id === 'rushcar'"
+                  href="https://lvgzhy-phthonring.github.io/goofish-board/"
+                  target="_blank"
+                  rel="noopener"
+                  class="w-full text-left px-4 py-3 rounded-xl transition-all text-base font-bold flex items-center gap-3 text-gray-600 hover:bg-gray-50"
+                >
+                  <i class="fa-solid fa-store w-5 text-center" />
+                  店铺管理
+                  <i class="fa-solid fa-arrow-up-right-from-square ml-auto text-[10px] text-gray-300" />
+                </a>
+              </template>
             </div>
           </div>
         </div>
