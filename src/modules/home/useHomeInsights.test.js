@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getBatchReturnStats, searchItems } from './useHomeInsights'
+import { describeTransferBreakdown, getBatchReturnStats, searchItems } from './useHomeInsights'
 
 describe('home insights owner-independent views', () => {
   it('keeps same-SID inventory search results separate across owners', () => {
@@ -39,5 +39,36 @@ describe('home insights owner-independent views', () => {
     expect(result.find((row) => row.category === '日淘' && row.batch === '26a批').revenue).toBe(129)
     expect(result.find((row) => row.isCategory && row.category === '日淘').revenue).toBe(129)
     expect(result.find((row) => row.isSummary).revenue).toBe(129)
+  })
+
+  it('describes per-item transfer logistics and customs duty for any status', () => {
+    expect(describeTransferBreakdown({ transferLogisticsCost: 21.44, customsDutyCost: 24.46, transferCost: 45.9 })).toEqual({
+      hasTransfer: true,
+      hasBreakdown: true,
+      logistics: 21.44,
+      duty: 24.46,
+      total: 45.9,
+    })
+  })
+
+  it('falls back to the lump sum when an old transfer was never split', () => {
+    expect(describeTransferBreakdown({ transferCost: 60, transferBatch: 'T-old' })).toEqual({
+      hasTransfer: true,
+      hasBreakdown: false,
+      logistics: null,
+      duty: null,
+      total: 60,
+    })
+  })
+
+  it('reports no transfer for items that never entered a transfer batch', () => {
+    expect(describeTransferBreakdown({ preTransferCost: 120 })).toEqual({
+      hasTransfer: false,
+      hasBreakdown: false,
+      logistics: null,
+      duty: null,
+      total: 0,
+    })
+    expect(describeTransferBreakdown(undefined)).toMatchObject({ hasTransfer: false })
   })
 })

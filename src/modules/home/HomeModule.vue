@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import GlassModal from '../../components/GlassModal.vue'
 import { addOperationLog, FIELD_LABEL_MAP, formatChangesSummary, saveToLocalStorage, state as store } from '../../data/store'
 import {
+  describeTransferBreakdown,
   getBatchReturnStats,
   getLast3MonthsStats,
   getMonthStats,
@@ -102,6 +103,17 @@ const paytonLoanRemaining = computed(() => (store.ownerRegistry.payton?.loans ||
 const selectedItem = ref(null)
 const showItemDetailModal = ref(false)
 const batchStatsCollapsed = ref(true)
+
+const selectedTransfer = computed(() => describeTransferBreakdown(selectedItem.value?.purchaseDetails))
+
+function itemTransfer(row) {
+  return describeTransferBreakdown(row?.purchaseDetails)
+}
+
+function transferFieldText(value, hasBreakdown) {
+  if (!hasBreakdown) return '未拆分'
+  return fmtMoney(value)
+}
 
 function fmtMoney(v) {
   return Number(v || 0).toFixed(2)
@@ -303,7 +315,10 @@ function statusText(status) {
           <div class="text-xs text-gray-600 mb-2">当前展示为合并记录：共 {{ selectedItem._groupCount }} 条，合计成本 {{ fmtMoney(selectedItem._groupTotalCost) }}</div>
           <div class="max-h-40 overflow-y-auto border border-indigo-100 rounded bg-white">
             <div v-for="(gi, gidx) in selectedItem._groupItems" :key="gi.id || gidx" class="px-3 py-2 border-b last:border-b-0 text-xs text-gray-600">
-              #{{ gidx + 1 }} | ID: {{ gi.id }} | 成本: {{ fmtMoney(gi.cost) }} | 转运批次: {{ gi.purchaseDetails?.transferBatch || '-' }}
+              #{{ gidx + 1 }} | ID: {{ gi.id }} | 成本: {{ fmtMoney(gi.cost) }} |
+              关税: {{ transferFieldText(itemTransfer(gi).duty, itemTransfer(gi).hasBreakdown) }} |
+              物流: {{ itemTransfer(gi).hasBreakdown ? fmtMoney(itemTransfer(gi).logistics) : '—' }} |
+              转运批次: {{ gi.purchaseDetails?.transferBatch || '-' }}
             </div>
           </div>
         </div>
@@ -319,11 +334,11 @@ function statusText(status) {
             <div v-if="selectedItem.purchaseDetails.fee"><span class="text-gray-500">手续费：</span>{{ fmtMoney(selectedItem.purchaseDetails.fee) }}</div>
             <div v-if="selectedItem.purchaseDetails.exchangeRate"><span class="text-gray-500">汇率：</span>{{ Number(selectedItem.purchaseDetails.exchangeRate).toFixed(4) }}</div>
             <div v-if="selectedItem.purchaseDetails.preTransferCost"><span class="text-gray-500">转运前成本：</span>{{ fmtMoney(selectedItem.purchaseDetails.preTransferCost) }}</div>
-            <template v-if="selectedItem.purchaseDetails.transferLogisticsCost != null || selectedItem.purchaseDetails.customsDutyCost != null">
-              <div><span class="text-gray-500">转运物流：</span>{{ fmtMoney(selectedItem.purchaseDetails.transferLogisticsCost || 0) }}</div>
-              <div><span class="text-gray-500">海关关税：</span>{{ fmtMoney(selectedItem.purchaseDetails.customsDutyCost || 0) }}</div>
+            <template v-if="selectedTransfer.hasTransfer">
+              <div><span class="text-gray-500">转运物流：</span>{{ selectedTransfer.hasBreakdown ? fmtMoney(selectedTransfer.logistics) : '—' }}</div>
+              <div><span class="text-gray-500">海关关税：</span><span class="font-medium text-blue-800">{{ transferFieldText(selectedTransfer.duty, selectedTransfer.hasBreakdown) }}</span></div>
+              <div><span class="text-gray-500">转运费合计：</span>{{ fmtMoney(selectedTransfer.total) }}</div>
             </template>
-            <div v-else-if="selectedItem.purchaseDetails.transferCost"><span class="text-gray-500">转运费：</span>{{ fmtMoney(selectedItem.purchaseDetails.transferCost) }}</div>
             <div v-if="selectedItem.purchaseDetails.transferBatch"><span class="text-gray-500">转运批次：</span>{{ selectedItem.purchaseDetails.transferBatch }}</div>
             <div v-if="selectedItem.purchaseDetails.totalRMB" class="col-span-full"><span class="text-gray-500">总人民币：</span><span class="font-bold text-orange-600">{{ fmtMoney(selectedItem.purchaseDetails.totalRMB) }}</span></div>
             <div v-if="selectedItem.purchaseDetails.paymentAccount"><span class="text-gray-500">付款账号：</span>{{ selectedItem.purchaseDetails.paymentAccount }}</div>

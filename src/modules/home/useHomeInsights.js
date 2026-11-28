@@ -392,3 +392,21 @@ export function searchItems(items = [], keyword = '') {
       _reasonSet: undefined,
     }))
 }
+
+/**
+ * 单个商品转运费明细：物流按包装系数、关税按官网原价分摊。
+ * 老数据只有合并的 transferCost 时 hasBreakdown=false，界面应显示「未拆分」而不是 0。
+ */
+export function describeTransferBreakdown(purchaseDetails) {
+  const pd = purchaseDetails || {}
+  const hasBreakdown = pd.transferLogisticsCost != null || pd.customsDutyCost != null
+  const total = Number(pd.transferCost || 0)
+  const hasTransfer = hasBreakdown || total !== 0 || Boolean(pd.transferBatch) || Boolean(pd.transferId)
+  return {
+    hasTransfer,
+    hasBreakdown,
+    logistics: hasBreakdown ? Number(pd.transferLogisticsCost || 0) : null,
+    duty: hasBreakdown ? Number(pd.customsDutyCost || 0) : null,
+    total,
+  }
+}
