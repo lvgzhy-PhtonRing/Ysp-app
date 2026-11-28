@@ -1,6 +1,6 @@
 // 采购模块逻辑层（无 UI）
 
-import { calcItemCost, calcProfit, calcTransferCost } from '../../utils/calc'
+import { calcCustomsDutyCost, calcItemCost, calcProfit, calcTransferCost } from '../../utils/calc'
 import { getBusinessDate } from '../../utils/businessDate'
 import { createItemIdentity } from '../../utils/itemIdentity'
 import { addOperationLog, clone, saveToLocalStorage, state as store } from '../../data/store'
@@ -57,15 +57,55 @@ export function normalizeTransferFeeBreakdown(data = {}) {
   }
 }
 
-export function splitTransferFeeByCoefficient(data = {}, coefficient = 0, totalCoefficients = 1) {
+export function splitTransferFee(data = {}, {
+  coefficient = 0,
+  totalCoefficients = 1,
+  originalPrice = 0,
+  totalOriginalPrice = 0,
+} = {}) {
   const { logisticsRMB, customsDutyRMB } = normalizeTransferFeeBreakdown(data)
   const logisticsCost = calcTransferCost(logisticsRMB, coefficient, totalCoefficients)
-  const customsDutyCost = calcTransferCost(customsDutyRMB, coefficient, totalCoefficients)
+  // 官网原价合计为 0 时（历史数据未填原价），关税退回按包装系数分摊，避免整笔关税丢失
+  const hasPriceBasis = Number(totalOriginalPrice) > 0
+  const customsDutyCost = hasPriceBasis
+    ? calcCustomsDutyCost(customsDutyRMB, originalPrice, totalOriginalPrice)
+    : calcTransferCost(customsDutyRMB, coefficient, totalCoefficients)
   return {
     logisticsCost,
     customsDutyCost,
     transferCost: logisticsCost + customsDutyCost,
   }
+}
+
+/** 统一分摊入口：物流按包装系数、关税按官网原价，逐件写回明细并同步成本 */
+export function allocateTransferFees(items = [], record = {}) {
+  const totalCoefficients = items.reduce(
+    (sum, item) => sum + toNumber(item?.purchaseDetails?.transferCoefficient, 1),
+    0,
+  )
+  const totalOriginalPrice = items.reduce(
+    (sum, item) => sum + Math.max(0, toNumber(item?.purchaseDetails?.originalPrice, 0)),
+    0,
+  )
+
+  items.forEach((item) => {
+    if (!item.purchaseDetails) item.purchaseDetails = {}
+    const coefficient = toNumber(item.purchaseDetails.transferCoefficient, 1)
+    const originalPrice = Math.max(0, toNumber(item.purchaseDetails.originalPrice, 0))
+    const preTransferCost = toNumber(item.purchaseDetails.preTransferCost, 0)
+    const { logisticsCost, customsDutyCost, transferCost } = splitTransferFee(record, {
+      coefficient,
+      totalCoefficients: totalCoefficients || 1,
+      originalPrice,
+      totalOriginalPrice,
+    })
+    item.purchaseDetails.transferLogisticsCost = logisticsCost
+    item.purchaseDetails.customsDutyCost = customsDutyCost
+    item.purchaseDetails.transferCost = transferCost
+    setPurchaseItemCost(item, calcItemCost(preTransferCost, transferCost))
+  })
+
+  return { totalCoefficients, totalOriginalPrice }
 }
 
 export function setPurchaseItemCost(item, cost) {
@@ -187,21 +227,7 @@ function recalcTransferItemsByTransferId(transferId) {
 
   if (sameTransferItems.length === 0) return
 
-  const totalCoefficients = sameTransferItems.reduce(
-    (sum, item) => sum + toNumber(item?.purchaseDetails?.transferCoefficient, 1),
-    0,
-  )
-
-  sameTransferItems.forEach((item) => {
-    const coefficient = toNumber(item?.purchaseDetails?.transferCoefficient, 1)
-    const preTransferCost = toNumber(item?.purchaseDetails?.preTransferCost, 0)
-    const { logisticsCost, customsDutyCost, transferCost } = splitTransferFeeByCoefficient(transfer, coefficient, totalCoefficients || 1)
-
-    item.purchaseDetails.transferLogisticsCost = logisticsCost
-    item.purchaseDetails.customsDutyCost = customsDutyCost
-    item.purchaseDetails.transferCost = transferCost
-    setPurchaseItemCost(item, calcItemCost(preTransferCost, transferCost))
-  })
+  allocateTransferFees(sameTransferItems, transfer)
 }
 
 function todayDate() {
@@ -287,28 +313,15 @@ export function submitTransfer(transferData = {}, selectedItemIds = []) {
   }
   store.transfers.push(transferRecord)
 
-  const totalCoefficients = selectedItems.reduce(
-    (sum, item) => sum + toNumber(item?.purchaseDetails?.transferCoefficient, 1),
-    0,
-  )
-
   selectedItems.forEach((item) => {
-    const coefficient = toNumber(item?.purchaseDetails?.transferCoefficient, 1)
-    const preTransferCost = toNumber(item?.purchaseDetails?.preTransferCost, 0)
-    const { logisticsCost, customsDutyCost, transferCost } = splitTransferFeeByCoefficient(transferRecord, coefficient, totalCoefficients || 1)
-
     item.purchaseDetails = {
       ...(item.purchaseDetails || {}),
       transferId,
       transferBatch: transferRecord.transferBatch,
       transferStatus: 'completed',
-      transferLogisticsCost: logisticsCost,
-      customsDutyCost,
-      transferCost,
     }
-
-    setPurchaseItemCost(item, calcItemCost(preTransferCost, transferCost))
   })
+  allocateTransferFees(selectedItems, transferRecord)
 
   saveToLocalStorage()
   itemCosts.forEach((entry) => {
