@@ -1,6 +1,6 @@
 // 采购模块逻辑层（无 UI）
 
-import { calcItemCost, calcProfit, calcTransferCost } from '../../utils/calc'
+import { calcCustomsDutyCost, calcItemCost, calcProfit, calcTransferCost } from '../../utils/calc'
 import { getBusinessDate } from '../../utils/businessDate'
 import { createItemIdentity } from '../../utils/itemIdentity'
 import { addOperationLog, clone, saveToLocalStorage, state as store } from '../../data/store'
@@ -57,15 +57,101 @@ export function normalizeTransferFeeBreakdown(data = {}) {
   }
 }
 
-export function splitTransferFeeByCoefficient(data = {}, coefficient = 0, totalCoefficients = 1) {
+export function splitTransferFee(data = {}, {
+  coefficient = 0,
+  totalCoefficients = 1,
+  originalPrice = 0,
+  totalOriginalPrice = 0,
+} = {}) {
   const { logisticsRMB, customsDutyRMB } = normalizeTransferFeeBreakdown(data)
   const logisticsCost = calcTransferCost(logisticsRMB, coefficient, totalCoefficients)
-  const customsDutyCost = calcTransferCost(customsDutyRMB, coefficient, totalCoefficients)
+  // 官网原价合计为 0 时（历史数据未填原价），关税退回按包装系数分摊，避免整笔关税丢失
+  const hasPriceBasis = Number(totalOriginalPrice) > 0
+  const customsDutyCost = hasPriceBasis
+    ? calcCustomsDutyCost(customsDutyRMB, originalPrice, totalOriginalPrice)
+    : calcTransferCost(customsDutyRMB, coefficient, totalCoefficients)
   return {
     logisticsCost,
     customsDutyCost,
     transferCost: logisticsCost + customsDutyCost,
   }
+}
+
+/** 统一分摊入口：物流按包装系数、关税按官网原价，逐件写回明细并同步成本 */
+export function allocateTransferFees(items = [], record = {}) {
+  const totalCoefficients = items.reduce(
+    (sum, item) => sum + toNumber(item?.purchaseDetails?.transferCoefficient, 1),
+    0,
+  )
+  const totalOriginalPrice = items.reduce(
+    (sum, item) => sum + Math.max(0, toNumber(item?.purchaseDetails?.originalPrice, 0)),
+    0,
+  )
+
+  items.forEach((item) => {
+    if (!item.purchaseDetails) item.purchaseDetails = {}
+    const coefficient = toNumber(item.purchaseDetails.transferCoefficient, 1)
+    const originalPrice = Math.max(0, toNumber(item.purchaseDetails.originalPrice, 0))
+    const preTransferCost = toNumber(item.purchaseDetails.preTransferCost, 0)
+    const { logisticsCost, customsDutyCost, transferCost } = splitTransferFee(record, {
+      coefficient,
+      totalCoefficients: totalCoefficients || 1,
+      originalPrice,
+      totalOriginalPrice,
+    })
+    item.purchaseDetails.transferLogisticsCost = logisticsCost
+    item.purchaseDetails.customsDutyCost = customsDutyCost
+    item.purchaseDetails.transferCost = transferCost
+    setPurchaseItemCost(item, calcItemCost(preTransferCost, transferCost))
+  })
+
+  return { totalCoefficients, totalOriginalPrice }
+}
+
+/** 分摊前快照，用于操作日志回滚时还原每件商品的分摊与成本 */
+export function snapshotTransferAllocations(items = []) {
+  return (items || []).map((item) => ({
+    itemId: item?.id,
+    cost: toNumber(item?.cost, 0),
+    preTransferCost: toNumber(item?.purchaseDetails?.preTransferCost, 0),
+    transferLogisticsCost: toNumber(item?.purchaseDetails?.transferLogisticsCost, 0),
+    customsDutyCost: toNumber(item?.purchaseDetails?.customsDutyCost, 0),
+    transferCost: toNumber(item?.purchaseDetails?.transferCost, 0),
+  }))
+}
+
+/** 重分后 Payton 余额的实际变动（旧成本 - 新成本），按账户汇总 */
+export function collectPaytonDeltas(allocations = [], items = []) {
+  const deltas = { pocket: 0, invest: 0 }
+  const byId = new Map((items || []).map((item) => [item?.id, item]))
+  ;(allocations || []).forEach((entry) => {
+    const item = byId.get(entry?.itemId)
+    // 与 setPurchaseItemCost 一致：只有已进入库存/已售/已下架的商品才占用 Payton 余额
+    const account = ['inventory', 'sold', 'unlisted'].includes(item?.status)
+      ? getPaytonAccountForItem(item)
+      : null
+    if (!account) return
+    deltas[account] += toNumber(entry?.cost, 0) - toNumber(item?.cost, 0)
+  })
+  return deltas
+}
+
+/** 编辑购买组前抓快照：整件商品完整字段 + 每件成本，供回滚还原 */
+export function captureGroupEditSnapshot(items = []) {
+  return {
+    itemSnapshots: (items || []).map((item) => clone(item)),
+    costBefore: (items || []).map((item) => ({ itemId: item?.id, cost: toNumber(item?.cost, 0) })),
+  }
+}
+
+/** 编辑转运费：写回记录金额、重分到关联商品，并返回回滚所需的快照与余额变动 */export function editTransferFees(record, feeData = {}, relatedItems = []) {
+  const itemAllocations = snapshotTransferAllocations(relatedItems)
+  const fee = normalizeTransferFeeBreakdown(feeData)
+  record.logisticsRMB = fee.logisticsRMB
+  record.customsDutyRMB = fee.customsDutyRMB
+  record.totalRMB = fee.totalRMB
+  allocateTransferFees(relatedItems, record)
+  return { itemAllocations, paytonDeltas: collectPaytonDeltas(itemAllocations, relatedItems) }
 }
 
 export function setPurchaseItemCost(item, cost) {
@@ -175,33 +261,29 @@ export function generatePurchaseGroupMetadata({ category, batch, paymentAccount 
   }
 }
 
-function recalcTransferItemsByTransferId(transferId) {
-  if (!transferId) return
+/** 转运单已无任何商品时移除该记录，避免留下没有关联商品的孤儿记录 */
+export function removeEmptyTransferRecord(transferId) {
+  if (!transferId) return null
+  const idx = store.transfers.findIndex((record) => record?.transferId === transferId)
+  if (idx < 0) return null
+  const [record] = store.transfers.splice(idx, 1)
+  return clone(record)
+}
+
+export function recalcTransferItemsByTransferId(transferId) {
+  if (!transferId) return null
 
   const transfer = store.transfers.find((t) => t?.transferId === transferId)
-  if (!transfer) return
+  if (!transfer) return null
 
   const sameTransferItems = store.items.filter(
     (item) => item?.purchaseDetails?.transferId === transferId,
   )
 
-  if (sameTransferItems.length === 0) return
+  if (sameTransferItems.length === 0) return removeEmptyTransferRecord(transferId)
 
-  const totalCoefficients = sameTransferItems.reduce(
-    (sum, item) => sum + toNumber(item?.purchaseDetails?.transferCoefficient, 1),
-    0,
-  )
-
-  sameTransferItems.forEach((item) => {
-    const coefficient = toNumber(item?.purchaseDetails?.transferCoefficient, 1)
-    const preTransferCost = toNumber(item?.purchaseDetails?.preTransferCost, 0)
-    const { logisticsCost, customsDutyCost, transferCost } = splitTransferFeeByCoefficient(transfer, coefficient, totalCoefficients || 1)
-
-    item.purchaseDetails.transferLogisticsCost = logisticsCost
-    item.purchaseDetails.customsDutyCost = customsDutyCost
-    item.purchaseDetails.transferCost = transferCost
-    setPurchaseItemCost(item, calcItemCost(preTransferCost, transferCost))
-  })
+  allocateTransferFees(sameTransferItems, transfer)
+  return null
 }
 
 function todayDate() {
@@ -287,28 +369,15 @@ export function submitTransfer(transferData = {}, selectedItemIds = []) {
   }
   store.transfers.push(transferRecord)
 
-  const totalCoefficients = selectedItems.reduce(
-    (sum, item) => sum + toNumber(item?.purchaseDetails?.transferCoefficient, 1),
-    0,
-  )
-
   selectedItems.forEach((item) => {
-    const coefficient = toNumber(item?.purchaseDetails?.transferCoefficient, 1)
-    const preTransferCost = toNumber(item?.purchaseDetails?.preTransferCost, 0)
-    const { logisticsCost, customsDutyCost, transferCost } = splitTransferFeeByCoefficient(transferRecord, coefficient, totalCoefficients || 1)
-
     item.purchaseDetails = {
       ...(item.purchaseDetails || {}),
       transferId,
       transferBatch: transferRecord.transferBatch,
       transferStatus: 'completed',
-      transferLogisticsCost: logisticsCost,
-      customsDutyCost,
-      transferCost,
     }
-
-    setPurchaseItemCost(item, calcItemCost(preTransferCost, transferCost))
   })
+  allocateTransferFees(selectedItems, transferRecord)
 
   saveToLocalStorage()
   itemCosts.forEach((entry) => {
@@ -417,11 +486,19 @@ export function deletePurchaseItem(itemId) {
   const transferId = target?.purchaseDetails?.transferId
   const groupId = String(target?.purchaseDetails?.purchaseGroupId || '').trim()
   const groupCostBefore = groupId ? computeGroupCost(groupId) : null
+  const affectedItems = transferId
+    ? store.items.filter((x) => x.id !== itemId && x?.purchaseDetails?.transferId === transferId)
+    : []
+  const itemAllocations = snapshotTransferAllocations(affectedItems)
 
   store.items.splice(idx, 1)
 
+  const paytonDeltas = { pocket: 0, invest: 0 }
+  let removedTransfers = []
   if (transferId) {
-    recalcTransferItemsByTransferId(transferId)
+    const removed = recalcTransferItemsByTransferId(transferId)
+    if (removed) removedTransfers = [removed]
+    Object.assign(paytonDeltas, collectPaytonDeltas(itemAllocations, affectedItems))
   }
 
   saveToLocalStorage()
@@ -434,6 +511,11 @@ export function deletePurchaseItem(itemId) {
     purchaseGroupId: groupId,
     // 完整商品快照：回溯时用于还原被删除的采购商品
     deletedItems: target ? [clone(target)] : [],
+    // 重分前的分摊快照：回溯时用于还原同转运单其他商品
+    itemAllocations,
+    paytonDeltas,
+    // 因商品删空而移除的转运记录：回溯时用于恢复
+    removedTransfers,
     ...(groupId ? { groupPriceBefore: groupCostBefore, groupPriceAfter: groupCostAfter } : {}),
   })
   return true

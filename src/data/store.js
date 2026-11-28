@@ -67,7 +67,7 @@ export const FIELD_LABEL_MAP = {
   shop: '销售渠道',
   totalRMB: '总RMB', paymentBatch: '支付批次', paymentAccount: '支付账户',
   exchangeRate: '汇率', originalPrice: '日元原价', domesticShipping: '国内运费',
-  transferCoefficient: '分摊系数',
+  transferCoefficient: '包装系数',
   item: '项目', counterparty: '对方',
   debt: '总负债', wechat: '微信余额', publicExp: '公摊支出',
   unconfirmed: '未确认款', fund: '备用金',
@@ -1487,12 +1487,25 @@ export function addOperationLog(type, message, detail) {
       // 完整商品对象随合并一起累加（回溯时用于还原被删除的商品）
       var prevItems = Array.isArray(last.detail.deletedItems) ? last.detail.deletedItems : (last.detail.item ? [last.detail.item] : [])
       var newItems = Array.isArray(detail.deletedItems) ? detail.deletedItems : []
+      // 分摊快照按「新在前」串联：回放按时间倒序应用，最早快照最终生效
+      var prevAllocations = Array.isArray(last.detail.itemAllocations) ? last.detail.itemAllocations : []
+      var newAllocations = Array.isArray(detail.itemAllocations) ? detail.itemAllocations : []
+      var prevDeltas = last.detail.paytonDeltas || {}
+      var newDeltas = detail.paytonDeltas || {}
+      var prevTransfers = Array.isArray(last.detail.removedTransfers) ? last.detail.removedTransfers : []
+      var newTransfers = Array.isArray(detail.removedTransfers) ? detail.removedTransfers : []
 
       last.detail = Object.assign({}, last.detail, {
         deletedCount: newCount,
         deletedItemIds: prevIds.concat([detail.itemId || detail.sid]),
         deletedNames: prevNames.concat([detail.name || '']),
         deletedItems: prevItems.concat(newItems),
+        itemAllocations: newAllocations.concat(prevAllocations),
+        paytonDeltas: {
+          pocket: Number(prevDeltas.pocket || 0) + Number(newDeltas.pocket || 0),
+          invest: Number(prevDeltas.invest || 0) + Number(newDeltas.invest || 0),
+        },
+        removedTransfers: newTransfers.concat(prevTransfers),
       })
       last.message = '删除商品: ' + (detail.name || '') + ' x' + newCount
       last.time = new Date().toISOString()

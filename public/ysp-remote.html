@@ -1485,7 +1485,7 @@ function renderPurchase() {
                       ${pd.originalPrice?`原价${esc(String(pd.originalPrice))}`:''}
                       ${pd.domesticShipping?` · 运费¥${fmtMoney(pd.domesticShipping)}`:''}
                       ${pd.fee?` · 手续费¥${fmtMoney(pd.fee)}`:''}
-                      ${pd.transferCoefficient?` · 系数${pd.transferCoefficient}`:''}
+                      ${pd.transferCoefficient?` · 包装系数${pd.transferCoefficient}`:''}
                       ${pd.preTransferCost?` · 在途¥${fmtMoney(pd.preTransferCost)}`:''}
                       ${toNum(pd.transferCost)>0?` · 转运¥${fmtMoney(pd.transferCost)}`:''}
                     </div>
@@ -1550,7 +1550,7 @@ function renderPurchase() {
                 <div class="item-name">${esc(item.name)}</div>
                 <div class="item-sid">${esc(item.sid||'')} · ${esc(item.brand||'')} · ${esc(item.status==='inventory'?'已入库':'采购中')}${ownerBadgeHtml(item)}</div>
                 <div style="font-size:11px;color:#8e8e93;margin-top:2px">
-                  系数${toNum(pd.transferCoefficient,1)} · 转运¥${fmtMoney(pd.transferCost)}
+                  包装系数${toNum(pd.transferCoefficient,1)} · 转运¥${fmtMoney(pd.transferCost)}
                 </div>
               </div>
               <div class="item-right">

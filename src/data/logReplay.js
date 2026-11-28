@@ -18,7 +18,7 @@ export const LOG_REPLAY_CAPABILITY = {
   inventory_delete: CAP.FULL,
   inventory_manual_add: CAP.FULL,
   inventory_edit: CAP.FULL,
-  inventory_unlist: CAP.PARTIAL,
+  inventory_unlist: CAP.FULL,
   inventory_long_term: CAP.PARTIAL,
   inventory_sales_sync: CAP.FULL,
   sales_submit: CAP.FULL,
@@ -33,7 +33,7 @@ export const LOG_REPLAY_CAPABILITY = {
   purchase_transfer_delete: CAP.FULL,
   purchase_to_inventory: CAP.FULL,
   purchase_batch_to_inventory: CAP.FULL,
-  purchase_group_edit: CAP.PARTIAL,
+  purchase_group_edit: CAP.FULL,
   purchase_edit: CAP.FULL,
   finance_add_record: CAP.FULL,
   finance_delete_record: CAP.FULL,
@@ -156,6 +156,55 @@ function applyChangesTo(target, changes, keyMap) {
   })
 }
 
+// 转运费重分前的分摊快照回退：还原商品的成本与两项分摊
+function restoreItemAllocations(state, allocations) {
+  if (!Array.isArray(allocations)) return
+  allocations.forEach((entry) => {
+    const item = findItem(state.items, entry?.itemId)
+    if (!item) return
+    if (!item.purchaseDetails) item.purchaseDetails = {}
+    item.cost = Number(entry.cost || 0)
+    item.purchaseDetails.preTransferCost = Number(entry.preTransferCost || 0)
+    item.purchaseDetails.transferLogisticsCost = Number(entry.transferLogisticsCost || 0)
+    item.purchaseDetails.customsDutyCost = Number(entry.customsDutyCost || 0)
+    item.purchaseDetails.transferCost = Number(entry.transferCost || 0)
+  })
+}
+
+// 撤销日志中记录的 Payton 余额变动
+function revertPaytonDeltas(state, deltas) {
+  const payton = state.ownerRegistry?.payton
+  if (!payton || !deltas) return
+  ;['pocket', 'invest'].forEach((account) => {
+    const delta = Number(deltas[account] || 0)
+    if (delta) payton[account + 'Balance'] = Number(payton[account + 'Balance'] || 0) - delta
+  })
+}
+
+// 还原整件商品快照（编辑购买组会改动多个字段与成本）
+function restoreItemSnapshots(state, snapshots) {
+  if (!Array.isArray(snapshots)) return
+  state.items = Array.isArray(state.items) ? state.items : []
+  snapshots.forEach((snapshot) => {
+    if (!snapshot?.id) return
+    const idx = state.items.findIndex((item) => item?.id === snapshot.id)
+    if (idx >= 0) state.items[idx] = clone(snapshot)
+    else state.items.push(clone(snapshot))
+  })
+}
+
+// 恢复因商品被删空而移除的转运记录
+function restoreRemovedTransfers(state, records) {
+  if (!Array.isArray(records)) return
+  state.transfers = Array.isArray(state.transfers) ? state.transfers : []
+  records.forEach((record) => {
+    if (!record?.transferId) return
+    if (!state.transfers.some((item) => item?.transferId === record.transferId)) {
+      state.transfers.push(clone(record))
+    }
+  })
+}
+
 // 采购商品状态回退：status → purchase，清除入库标记
 function revertToPurchase(item) {
   if (!item) return
@@ -216,7 +265,12 @@ function restoreInventoryItemChanges(state, detail) {
 // ── 逐类型逆操作 ──────────────────────────────────────────────
 
 const INVERSE_HANDLERS = {
-  inventory_delete: (state, d) => restoreItems(state, d.deletedItems),
+  inventory_delete: (state, d) => {
+    restoreItems(state, d.deletedItems)
+    restoreItemAllocations(state, d.itemAllocations)
+    restoreRemovedTransfers(state, d.removedTransfers)
+    revertPaytonDeltas(state, d.paytonDeltas)
+  },
 
   inventory_manual_add: (state, d) => {
     const itemIds = Array.isArray(d.itemIds) ? d.itemIds : [d.itemId]
@@ -249,8 +303,14 @@ const INVERSE_HANDLERS = {
       if (!item) return
       item.status = entry.status
       item.isLongTerm = !!entry.isLongTerm
+      if (entry.owner) item.owner = entry.owner
+      if (entry.transferStatus !== undefined) {
+        if (!item.purchaseDetails) item.purchaseDetails = {}
+        item.purchaseDetails.transferStatus = entry.transferStatus
+      }
       delete item.unlistDetails
     })
+    revertPaytonDeltas(state, d.paytonDeltas)
   },
 
   inventory_long_term: (state, d) => {
@@ -311,7 +371,12 @@ const INVERSE_HANDLERS = {
     ids.forEach((id) => removeById(state.items, 'id', id))
   },
 
-  purchase_delete: (state, d) => restoreItems(state, d.deletedItems),
+  purchase_delete: (state, d) => {
+    restoreItems(state, d.deletedItems)
+    restoreItemAllocations(state, d.itemAllocations)
+    restoreRemovedTransfers(state, d.removedTransfers)
+    revertPaytonDeltas(state, d.paytonDeltas)
+  },
 
   purchase_transfer: (state, d) => {
     if (!Array.isArray(d.itemCosts)) return
@@ -340,6 +405,8 @@ const INVERSE_HANDLERS = {
       支付账户: 'paymentAccount',
       转运公司: 'company',
     })
+    restoreItemAllocations(state, d.itemAllocations)
+    revertPaytonDeltas(state, d.paytonDeltas)
   },
 
   purchase_transfer_delete: (state, d) => {
@@ -379,7 +446,11 @@ const INVERSE_HANDLERS = {
     d.itemIds.forEach((id) => revertToPurchase(findItem(state.items, id)))
   },
 
-  purchase_group_edit: () => {},
+  purchase_group_edit: (state, d) => {
+    restoreItemSnapshots(state, d.itemSnapshots)
+    restoreRemovedTransfers(state, d.removedTransfers)
+    revertPaytonDeltas(state, d.paytonDeltas)
+  },
 
   purchase_edit: (state, d) => {
     const item = findItem(state.items, d.itemId)

@@ -14,14 +14,27 @@ export function calcPreTransferCost(originalPrice, exchangeRate, domesticShippin
 }
 
 /**
- * 分摊转运费：(totalRMB × coefficient) / totalCoefficients
+ * 按包装系数（重量或体积）分摊转运物流费：(logisticsRMB × coefficient) / totalCoefficients
  */
 export function calcTransferCost(totalRMB, coefficient, totalCoefficients) {
   return (Number(totalRMB) * Number(coefficient)) / Number(totalCoefficients)
 }
 
 /**
- * 单品成本：preTransferCost + transferCost
+ * 按官网原价分摊海关关税：(customsDutyRMB × originalPrice) / totalOriginalPrice
+ * 原价合计 <= 0 或关税为 0 时返回 0，由调用方决定兜底口径。
+ */
+export function calcCustomsDutyCost(customsDutyRMB, originalPrice, totalOriginalPrice) {
+  const total = Number(totalOriginalPrice)
+  if (!Number.isFinite(total) || total <= 0) return 0
+  const duty = Number(customsDutyRMB)
+  const price = Math.max(0, Number(originalPrice) || 0)
+  if (!Number.isFinite(duty) || duty === 0) return 0
+  return (duty * price) / total
+}
+
+/**
+ * 单品成本：在途成本 + 转运费（转运物流 + 海关关税）
  */
 export function calcItemCost(preTransferCost, transferCost) {
   return Number(preTransferCost) + Number(transferCost)

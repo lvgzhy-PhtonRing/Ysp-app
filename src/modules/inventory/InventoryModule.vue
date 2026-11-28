@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   deleteItem, editItem, filterInventory, getInventoryEditPatch, getInventoryEditTargets,
   getInventoryStats, getLongTermInventoryScope, markLongTermInventory, sortInventoryItems, submitManualAdd,
+  unlistItemsToPurchase,
 } from './useInventory'
 import { getSellableItem, submitSell } from '../sales/useSales'
 import { DEFAULT_SALES_CHANNEL, SALES_CHANNELS } from '../sales/salesChannels'
@@ -10,7 +11,6 @@ import { buildInventorySalePayload } from './sellPayload'
 import { calcProfit } from '../../utils/calc'
 import { getBusinessDate } from '../../utils/businessDate'
 import { addOperationLog, saveToLocalStorage, state as store } from '../../data/store'
-import { adjustPaytonBalance } from '../payton-finance/usePaytonFinance'
 import { DEFAULT_BATCHES } from './inventoryOptions'
 
 const emit = defineEmits(['open-aging'])
@@ -701,36 +701,8 @@ function submitUnlist() {
   )
   if (!ok) return
 
-  const beforeList = targetItems.map((x) => ({ itemId: x.id, status: x.status, isLongTerm: !!x.isLongTerm }))
+  unlistItemsToPurchase(targetItems, { scope, date: getBusinessDate(), source: item })
 
-  targetItems.forEach((x) => {
-    if (x.owner === 'payton') {
-      const account = x.isLongTerm ? 'pocket' : 'invest'
-      adjustPaytonBalance(account, Number(x.cost || 0))
-      x.owner = 'papa'
-    }
-    x.status = 'purchase'
-    x.isLongTerm = false
-    if (!x.purchaseDetails) x.purchaseDetails = {}
-    x.purchaseDetails.transferStatus = 'completed'
-    x.unlistDetails = {
-      reason: scope === 'purchaseGroup' ? '同购买组下架' : scope === 'transfer' ? '同转运批次下架' : '当前条目下架',
-      date: getBusinessDate(),
-    }
-  })
-
-  saveToLocalStorage()
-  addOperationLog('inventory_unlist', `${scope === 'current' ? '当前条目' : '整组'}下架回采购: ${item.name}`, {
-    itemId: item.id,
-    name: item.name,
-    sid: item.sid,
-    transferId: item?.purchaseDetails?.transferId,
-    transferBatch: item?.purchaseDetails?.transferBatch,
-    count: targetItems.length,
-    itemIds: targetItems.map((x) => x.id),
-    before: beforeList,
-    after: { status: 'purchase', isLongTerm: false },
-  })
   showUnlistModal.value = false
   currentUnlistItem.value = null
 }

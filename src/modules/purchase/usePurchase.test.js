@@ -24,7 +24,10 @@ describe('usePurchase logic', () => {
       customsDutyRMB: 20,
       totalRMB: 100,
     })
-    expect(purchase.splitTransferFeeByCoefficient({ logisticsRMB: 80, customsDutyRMB: 20 }, 2, 4)).toEqual({
+    expect(purchase.splitTransferFee(
+      { logisticsRMB: 80, customsDutyRMB: 20 },
+      { coefficient: 2, totalCoefficients: 4, originalPrice: 2000, totalOriginalPrice: 4000 },
+    )).toEqual({
       logisticsCost: 40,
       customsDutyCost: 10,
       transferCost: 50,
@@ -47,6 +50,51 @@ describe('usePurchase logic', () => {
     expect(record).toMatchObject({ logisticsRMB: 80, customsDutyRMB: 20, totalRMB: 100 })
     expect(store.items[0].purchaseDetails).toMatchObject({ transferLogisticsCost: 40, customsDutyCost: 10, transferCost: 50 })
     expect(store.items[0].cost).toBe(150)
+  })
+
+  it('allocates customs duty by original price ratio, ten to one', () => {
+    loadData({ items: [
+      { id: 'ten', status: 'purchase', cost: 0, purchaseDetails: { preTransferCost: 0, transferCoefficient: 1, originalPrice: 1000 } },
+      { id: 'one', status: 'purchase', cost: 0, purchaseDetails: { preTransferCost: 0, transferCoefficient: 1, originalPrice: 100 } },
+    ] })
+    purchase.submitTransfer({ transferBatch: 'T-RATIO', logisticsRMB: 20, customsDutyRMB: 110 }, ['ten', 'one'])
+    const [ten, one] = store.items
+    expect(ten.purchaseDetails).toMatchObject({ transferLogisticsCost: 10, customsDutyCost: 100, transferCost: 110 })
+    expect(one.purchaseDetails).toMatchObject({ transferLogisticsCost: 10, customsDutyCost: 10, transferCost: 20 })
+  })
+
+  it('falls back to packaging coefficient when no item has an original price', () => {
+    loadData({ items: [
+      { id: 'a', status: 'purchase', cost: 0, purchaseDetails: { preTransferCost: 0, transferCoefficient: 1, originalPrice: 0 } },
+      { id: 'b', status: 'purchase', cost: 0, purchaseDetails: { preTransferCost: 0, transferCoefficient: 1, originalPrice: 0 } },
+    ] })
+    purchase.submitTransfer({ transferBatch: 'T-FALLBACK', logisticsRMB: 0, customsDutyRMB: 110 }, ['a', 'b'])
+    expect(store.items[0].purchaseDetails.customsDutyCost).toBe(55)
+    expect(store.items[1].purchaseDetails.customsDutyCost).toBe(55)
+  })
+
+  it('gives the whole duty to a single zero-price item and ignores negative prices', () => {
+    loadData({ items: [
+      { id: 'sole', status: 'purchase', cost: 0, purchaseDetails: { preTransferCost: 0, transferCoefficient: 1 } },
+    ] })
+    purchase.submitTransfer({ transferBatch: 'T-SOLE', logisticsRMB: 0, customsDutyRMB: 30 }, ['sole'])
+    expect(store.items[0].purchaseDetails.customsDutyCost).toBe(30)
+
+    loadData({ items: [
+      { id: 'neg', status: 'purchase', cost: 0, purchaseDetails: { preTransferCost: 0, transferCoefficient: 1, originalPrice: -50 } },
+      { id: 'pos', status: 'purchase', cost: 0, purchaseDetails: { preTransferCost: 0, transferCoefficient: 1, originalPrice: 50 } },
+    ] })
+    purchase.submitTransfer({ transferBatch: 'T-NEG', logisticsRMB: 0, customsDutyRMB: 40 }, ['neg', 'pos'])
+    expect(store.items[0].purchaseDetails.customsDutyCost).toBe(0)
+    expect(store.items[1].purchaseDetails.customsDutyCost).toBe(40)
+  })
+
+  it('ignores Payton items outside inventory when collecting balance changes', () => {
+    const allocations = [{ itemId: 'p', cost: 100 }]
+    const items = [{ id: 'p', status: 'purchase', owner: 'payton', isLongTerm: false, cost: 120 }]
+    expect(purchase.collectPaytonDeltas(allocations, items)).toEqual({ pocket: 0, invest: 0 })
+    items[0].status = 'inventory'
+    expect(purchase.collectPaytonDeltas(allocations, items)).toEqual({ pocket: 0, invest: -20 })
   })
 
   it('test1 addPurchaseItem', () => {

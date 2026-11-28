@@ -15,14 +15,18 @@ import {
   purchaseGroupNeedsFullReprice,
   getDomesticPurchaseTotal,
   normalizeTransferFeeBreakdown,
-  splitTransferFeeByCoefficient,
+  allocateTransferFees,
+  editTransferFees,
+  captureGroupEditSnapshot,
+  collectPaytonDeltas,
+  removeEmptyTransferRecord,
 } from './usePurchase'
 import { calcItemCost, calcPreTransferCost } from '../../utils/calc'
 import { getBusinessDate } from '../../utils/businessDate'
 import { comparePurchaseItemsDesc, getItemCreationOrder } from '../../utils/itemIdentity'
 import { addOperationLog, clone, formatChangesSummary, saveToLocalStorage, state as store } from '../../data/store'
 import { CATEGORY_BATCHES } from './purchaseOptions'
-import { getPurchaseGroupKey, getPurchaseGroupTransferIds, groupPendingTransferItems } from './purchaseGrouping'
+import { captureTransferAllocationInputs, getPurchaseGroupKey, getPurchaseGroupTransferIds, getTransfersNeedingReallocation, groupPendingTransferItems } from './purchaseGrouping'
 import {
   createInventoryAssignmentRows,
   setInventoryAssignmentOwner,
@@ -378,6 +382,15 @@ const totalSelectedCoefficient = computed(() => {
   return filteredTransferItems.value.reduce((sum, item) => {
     if (!selected.has(item.id)) return sum
     return sum + Number(item.purchaseDetails?.transferCoefficient || 1)
+  }, 0)
+})
+
+const totalSelectedOriginalPrice = computed(() => {
+  const selected = new Set(selectedItemIds.value)
+  return filteredTransferItems.value.reduce((sum, item) => {
+    if (!selected.has(item.id)) return sum
+    const price = Number(item.purchaseDetails?.originalPrice || 0)
+    return sum + (Number.isFinite(price) ? Math.max(0, price) : 0)
   }, 0)
 })
 
@@ -903,7 +916,7 @@ function submitAdd() {
   const invalidCoefficient = validItems.find(
     (line) => Number(line.transferCoefficient || 1) <= 0 || Number(line.transferCoefficient || 1) > 10,
   )
-  if (invalidCoefficient) return alert('转运系数需在 0~10 之间（含10）')
+  if (invalidCoefficient) return alert('包装系数需在 0~10 之间（含10）')
 
   isSubmittingAdd.value = true
   try {
@@ -1201,7 +1214,7 @@ function submitEditPurchaseGroup() {
     const invalidCoefficient = lines.find(
       (line) => Number(line.transferCoefficient || 1) <= 0 || Number(line.transferCoefficient || 1) > 10,
     )
-    if (invalidCoefficient) return alert('转运系数需在 0~10 之间（含10）')
+    if (invalidCoefficient) return alert('包装系数需在 0~10 之间（含10）')
   }
 
   isSubmittingEditGroup.value = true
@@ -1235,7 +1248,7 @@ function submitEditPurchaseGroup() {
     })
     if (coefficientChanged) {
       const hasTransferred = lines.some((line) => line.transferStatus === 'completed')
-      if (hasTransferred && !confirm('你修改了转运系数，会影响已转运商品的转运费分摊，是否继续？')) {
+      if (hasTransferred && !confirm('你修改了包装系数，会影响已转运商品的转运费分摊，是否继续？')) {
         return
       }
     }
@@ -1243,6 +1256,9 @@ function submitEditPurchaseGroup() {
     const retainedIds = new Set(lines.map((line) => line.id))
     const removedPurchaseRows = purchaseRows.filter((row) => !retainedIds.has(row.id))
     const nextTransferIdSet = getPurchaseGroupTransferIds(lines, originalById, removedPurchaseRows)
+    // 必须在 applyLineToItem 覆盖 purchaseDetails 之前抓快照
+    const allocationSnapshot = captureTransferAllocationInputs(editableRows)
+    const reallocTransferIdSet = getTransfersNeedingReallocation(lines, allocationSnapshot, removedPurchaseRows)
 
     // 计算字段变更明细（每个商品的变化以 before/after 分组）
     const groupEditChanges = {}
@@ -1270,13 +1286,22 @@ function submitEditPurchaseGroup() {
       if (!isDomesticCtx && Number(pd.exchangeRate || 0) !== Number(editGroupRate.value || 0)) { before.汇率 = pd.exchangeRate; after.汇率 = editGroupRate.value }
       if (!isDomesticCtx && Number(pd.domesticShipping || 0) !== Number(line.domesticShipping || 0)) { before.国内运费 = pd.domesticShipping; after.国内运费 = line.domesticShipping }
       if (!isDomesticCtx && Number(pd.fee || 0) !== Number(line.fee || 0)) { before.手续费 = pd.fee; after.手续费 = line.fee }
-      if (!isDomesticCtx && Number(pd.transferCoefficient || 1) !== Number(line.transferCoefficient || 1)) { before.转运系数 = pd.transferCoefficient; after.转运系数 = line.transferCoefficient }
+      if (!isDomesticCtx && Number(pd.transferCoefficient || 1) !== Number(line.transferCoefficient || 1)) { before.包装系数 = pd.transferCoefficient; after.包装系数 = line.transferCoefficient }
 
       if (Object.keys(before).length > 0) {
         groupEditChanges[label] = { before, after }
         if (line.id) changedItemIds.push(line.id)
       }
     })
+
+    // 回滚快照：字段有变化的商品 + 同转运单里会被重分的其它商品（仍早于任何写入）
+    const affectedIds = new Set(changedItemIds)
+    store.items.forEach((item) => {
+      const transferId = item?.purchaseDetails?.transferId
+      if (transferId && reallocTransferIdSet.has(transferId)) affectedIds.add(item.id)
+    })
+    const groupEditItems = store.items.filter((item) => affectedIds.has(item.id))
+    const groupEditSnapshot = captureGroupEditSnapshot(groupEditItems)
 
     const removedRows = []
     removedPurchaseRows.forEach((row) => {
@@ -1347,28 +1372,25 @@ function submitEditPurchaseGroup() {
       }
     })
 
+    const removedTransfers = []
     nextTransferIdSet.forEach((transferId) => {
+      if (!reallocTransferIdSet.has(transferId)) return
       const relatedItems = store.items.filter(
         (item) =>
           item?.purchaseDetails?.transferId === transferId &&
           item?.purchaseDetails?.transferStatus === 'completed',
       )
-      if (relatedItems.length === 0) return
+      if (relatedItems.length === 0) {
+        const stillReferenced = store.items.some((item) => item?.purchaseDetails?.transferId === transferId)
+        if (!stillReferenced) {
+          const removed = removeEmptyTransferRecord(transferId)
+          if (removed) removedTransfers.push(removed)
+        }
+        return
+      }
       const transferRecord = store.transfers.find((t) => t?.transferId === transferId)
       if (!transferRecord) return
-      const totalCoefficients = relatedItems.reduce(
-        (sum, item) => sum + Number(item?.purchaseDetails?.transferCoefficient || 1),
-        0,
-      )
-      relatedItems.forEach((item) => {
-        const pre = Number(item?.purchaseDetails?.preTransferCost || 0)
-        const c = Number(item?.purchaseDetails?.transferCoefficient || 1)
-        const { logisticsCost, customsDutyCost, transferCost: tc } = splitTransferFeeByCoefficient(transferRecord, c, totalCoefficients || 1)
-        item.purchaseDetails.transferLogisticsCost = logisticsCost
-        item.purchaseDetails.customsDutyCost = customsDutyCost
-        item.purchaseDetails.transferCost = tc
-        setPurchaseItemCost(item, calcItemCost(pre, tc))
-      })
+      allocateTransferFees(relatedItems, transferRecord)
     })
 
     if (isDomesticEditGroup.value) {
@@ -1386,6 +1408,10 @@ function submitEditPurchaseGroup() {
       itemIds: changedItemIds,
       itemNames: lines.map((l) => l.name).filter(Boolean),
       transferIds: [...nextTransferIdSet],
+      // 回滚快照：商品完整字段、Payton 余额变动、被删空的转运记录
+      itemSnapshots: groupEditSnapshot.itemSnapshots,
+      paytonDeltas: collectPaytonDeltas(groupEditSnapshot.costBefore, groupEditItems),
+      removedTransfers,
     })
     removedRows.forEach((r) => {
       addOperationLog('purchase_delete', '编辑购买组时删除商品: ' + (r.name || r.sid), {
@@ -1484,7 +1510,7 @@ function submitEditTransfer() {
   const invalidCoefficient = relatedItems.find(
     (item) => Number(item?.purchaseDetails?.transferCoefficient || 1) <= 0 || Number(item?.purchaseDetails?.transferCoefficient || 1) > 10,
   )
-  if (invalidCoefficient) return alert('存在非法转运系数（需在 0~10 之间），请先编辑购买组修正')
+  if (invalidCoefficient) return alert('存在非法包装系数（需在 0~10 之间），请先编辑购买组修正')
 
   // 捕获修改前的原始值
   const beforeRecord = {
@@ -1499,27 +1525,11 @@ function submitEditTransfer() {
   isSubmittingEditTransfer.value = true
   try {
     record.date = editTransferForm.date
-    const transferFee = normalizeTransferFeeBreakdown(editTransferForm)
-    record.logisticsRMB = transferFee.logisticsRMB
-    record.customsDutyRMB = transferFee.customsDutyRMB
-    record.totalRMB = transferFee.totalRMB
     record.paymentAccount = editTransferForm.paymentAccount
     record.company = editTransferForm.company
     record.itemIds = relatedItems.map((item) => item.id)
 
-    const totalCoefficients = relatedItems.reduce(
-      (sum, item) => sum + Number(item?.purchaseDetails?.transferCoefficient || 1),
-      0,
-    )
-    relatedItems.forEach((item) => {
-      const coefficient = Number(item?.purchaseDetails?.transferCoefficient || 1)
-      const preTransferCost = Number(item?.purchaseDetails?.preTransferCost || 0)
-      const { logisticsCost, customsDutyCost, transferCost } = splitTransferFeeByCoefficient(record, coefficient, totalCoefficients || 1)
-      item.purchaseDetails.transferLogisticsCost = logisticsCost
-      item.purchaseDetails.customsDutyCost = customsDutyCost
-      item.purchaseDetails.transferCost = transferCost
-      setPurchaseItemCost(item, calcItemCost(preTransferCost, transferCost))
-    })
+    const allocationPayload = editTransferFees(record, editTransferForm, relatedItems)
 
     saveToLocalStorage()
     const changes = {}
@@ -1534,6 +1544,8 @@ function submitEditTransfer() {
       transferId: record.transferId,
       totalRMB: record.totalRMB,
       changes: changes,
+      // 回滚时用于还原每件商品的成本与分摊、Payton 余额
+      ...allocationPayload,
     })
     showEditTransferModal.value = false
   } finally {
@@ -1804,7 +1816,7 @@ watch(purchaseViewCategory, () => {
                   <th class="w-24 text-right font-medium px-2 py-2">官网原价</th>
                   <th class="w-20 text-right font-medium px-2 py-2">运费</th>
                   <th class="w-20 text-right font-medium px-2 py-2">手续费</th>
-                  <th class="w-16 text-center font-medium px-2 py-2">系数</th>
+                  <th class="w-16 text-center font-medium px-2 py-2">包装系数</th>
                   <th class="w-24 text-right font-medium px-2 py-2">在途成本</th>
                   <th class="w-20 text-right font-medium px-2 py-2">转运费</th>
                   <th class="w-20 text-right font-medium px-2 py-2">单品成本</th>
@@ -1889,7 +1901,7 @@ watch(purchaseViewCategory, () => {
               <div class="col-span-2 text-right">官网原价</div>
               <div class="col-span-1 text-right">运费</div>
               <div class="col-span-1 text-right">手续费</div>
-              <div class="col-span-1 text-right">系数</div>
+              <div class="col-span-1 text-right">包装系数</div>
               <div class="col-span-1 text-right">数量</div>
               <div class="col-span-1 text-right">操作</div>
             </div>
@@ -1907,7 +1919,7 @@ watch(purchaseViewCategory, () => {
                 <input v-model.number="item.domesticShipping" type="number" class="apple-input text-sm text-right col-span-1" placeholder="运费" />
                 <input v-model.number="item.fee" type="number" class="apple-input text-sm text-right col-span-1" placeholder="手续费" />
                 <datalist :id="`itemNamesList-${idx}`"><option v-for="n in getItemNamesByBrand(item.brand)" :key="n" :value="n" /></datalist>
-                <input v-model.number="item.transferCoefficient" type="number" class="apple-input text-sm text-right col-span-1" placeholder="系数" />
+                <input v-model.number="item.transferCoefficient" type="number" class="apple-input text-sm text-right col-span-1" placeholder="包装系数" />
                 <div class="col-span-1 flex items-center justify-end">
                   <input v-model.number="item.qty" type="number" min="1" max="10" class="apple-input text-sm w-full max-w-[88px] text-right" />
                 </div>
@@ -2002,14 +2014,15 @@ watch(purchaseViewCategory, () => {
                   <th class="py-2 px-3 w-10 font-medium"></th>
                   <th class="py-2 px-3 text-left font-medium">商品信息</th>
                   <th class="py-2 px-3 text-center font-medium">数量</th>
+                  <th class="py-2 px-3 text-right font-medium">官网原价</th>
                   <th class="py-2 px-3 text-right font-medium">在途成本</th>
-                  <th class="py-2 px-3 text-right font-medium">转运系数</th>
+                  <th class="py-2 px-3 text-right font-medium">包装系数</th>
                 </tr>
               </thead>
               <tbody>
                 <template v-for="group in groupedTransferItemsByPurchaseGroup" :key="group.key">
                   <tr class="border-t border-gray-200 bg-blue-50/80">
-                    <td colspan="5" class="px-3 py-2 text-left">
+                    <td colspan="6" class="px-3 py-2 text-left">
                       <span class="font-semibold text-[12px] text-blue-900">{{ group.purchaseGroupId ? `购买组 ${group.purchaseGroupId}` : `旧组 ${group.legacyGroupNumber}` }}</span>
                       <span class="ml-2 text-[12px] text-gray-500">采购日期：{{ group.purchaseDate || '未记录' }}</span>
                       <span class="ml-2 text-[11px] text-gray-400">{{ group.itemCount }} 件</span>
@@ -2024,6 +2037,7 @@ watch(purchaseViewCategory, () => {
                       <div class="text-[12px] text-gray-400 mt-0.5">{{ item.category }} | {{ item.batch }}<span v-if="item.sid"> | SID {{ item.sid }}</span></div>
                     </td>
                     <td class="py-2 px-3 text-center text-gray-700">{{ item.qty }}</td>
+                    <td class="py-2 px-3 text-right text-gray-700">{{ item.originalPrice || '-' }}</td>
                     <td class="py-2 px-3 text-right text-warning font-medium">{{ fmtMoney(item.preTransferCost || 0) }}</td>
                     <td class="py-2 px-3 text-right text-gray-700">{{ item.transferCoefficient || 1 }}</td>
                   </tr>
@@ -2033,7 +2047,7 @@ watch(purchaseViewCategory, () => {
           </div>
           <div class="mt-2 text-[13px] text-gray-500">
             已选 <span class="font-bold text-primary">{{ selectedTransferItemCount }}</span> 件，
-            转运系数合计: <span class="font-bold">{{ totalSelectedCoefficient }}</span>
+            包装系数合计: <span class="font-bold">{{ totalSelectedCoefficient }}</span>
           </div>
         </div>
 
@@ -2059,8 +2073,14 @@ watch(purchaseViewCategory, () => {
               </select>
             </div>
           </div>
+          <div class="mt-2 text-[12px] leading-5 text-gray-500">
+            <div>包装系数：按重量或体积分摊转运费用</div>
+            <div>海关关税按官网原价分摊</div>
+          </div>
           <div class="mt-2 text-[12px] text-gray-500" v-if="totalSelectedCoefficient > 0">
-            转运总费用: {{ fmtMoney(transferFormTotalRMB) }} ¥ · 每系数分摊: {{ fmtMoney(transferFormTotalRMB / totalSelectedCoefficient) }} ¥
+            转运总费用: {{ fmtMoney(transferFormTotalRMB) }} ¥ · 转运物流 {{ fmtMoney(Number(transferForm.logisticsRMB || 0)) }} 按包装系数合计 {{ totalSelectedCoefficient }} 分摊 · 海关关税 {{ fmtMoney(Number(transferForm.customsDutyRMB || 0)) }} {{ totalSelectedOriginalPrice > 0
+              ? `按官网原价合计 ${fmtNum(totalSelectedOriginalPrice)} 分摊`
+              : '未填官网原价，改按包装系数分摊' }}
           </div>
         </div>
 
@@ -2148,6 +2168,10 @@ watch(purchaseViewCategory, () => {
           <div><label class="block text-sm mb-1 text-gray-600">转运物流 (¥)</label><input type="number" min="0" v-model.number="editTransferForm.logisticsRMB" class="apple-input"></div>
           <div><label class="block text-sm mb-1 text-gray-600">海关关税 (¥)</label><input type="number" min="0" v-model.number="editTransferForm.customsDutyRMB" class="apple-input"></div>
           <div class="rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-600">转运总费用：<span class="font-semibold text-gray-800">¥{{ fmtNum(editTransferFormTotalRMB) }}</span></div>
+          <div class="text-xs leading-5 text-gray-500">
+            <div>包装系数：按重量或体积分摊转运费用</div>
+            <div>海关关税按官网原价分摊</div>
+          </div>
           <div><label class="block text-sm mb-1 text-gray-600">付款账户</label><select v-model="editTransferForm.paymentAccount" class="apple-select"><option>支付宝</option><option>信用卡</option><option>微信</option><option>现金</option></select></div>
           <div><label class="block text-sm mb-1 text-gray-600">转运公司</label><select v-model="editTransferForm.company" class="apple-select"><option value="">未指定</option><option v-for="c in TRANSFER_COMPANIES" :key="c" :value="c">{{ c }}</option></select></div>
           <div class="bg-gray-50 p-3 rounded-lg">
@@ -2262,7 +2286,7 @@ watch(purchaseViewCategory, () => {
                       <input v-model.number="group.items[0].fee" type="number" class="apple-input text-sm" @input="syncLineField(group.items[0], 'fee')" />
                     </div>
                     <div>
-                      <label class="block text-xs text-gray-500 mb-1">系数</label>
+                      <label class="block text-xs text-gray-500 mb-1">包装系数</label>
                       <input v-model.number="group.items[0].transferCoefficient" type="number" class="apple-input text-sm" @input="syncLineField(group.items[0], 'transferCoefficient')" />
                     </div>
                     <div>
