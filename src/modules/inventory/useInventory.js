@@ -273,8 +273,55 @@ export function submitManualAdd(itemData = {}) {
   return item
 }
 
-export function useInventory() {
-  return {
+/** 下架回采购：整组/当前条目，Payton 商品退回成本并把归属交回 papa */
+export function unlistItemsToPurchase(items = [], { scope = 'current', date = getBusinessDate(), source = null } = {}) {
+  const targets = (items || []).filter((item) => item?.status === 'inventory')
+  if (targets.length === 0) return []
+
+  const before = targets.map((item) => ({
+    itemId: item.id,
+    status: item.status,
+    isLongTerm: !!item.isLongTerm,
+    owner: item.owner || 'papa',
+    transferStatus: item?.purchaseDetails?.transferStatus || '',
+  }))
+  const paytonDeltas = { pocket: 0, invest: 0 }
+
+  targets.forEach((item) => {
+    if (item.owner === 'payton') {
+      const account = item.isLongTerm ? 'pocket' : 'invest'
+      paytonDeltas[account] += toNumber(item.cost)
+      adjustPaytonBalance(account, toNumber(item.cost))
+      item.owner = 'papa'
+    }
+    item.status = 'purchase'
+    item.isLongTerm = false
+    if (!item.purchaseDetails) item.purchaseDetails = {}
+    item.purchaseDetails.transferStatus = 'completed'
+    item.unlistDetails = {
+      reason: scope === 'purchaseGroup' ? '同购买组下架' : scope === 'transfer' ? '同转运批次下架' : '当前条目下架',
+      date,
+    }
+  })
+
+  saveToLocalStorage()
+  const label = source || targets[0]
+  addOperationLog('inventory_unlist', `${scope === 'current' ? '当前条目' : '整组'}下架回采购: ${label?.name || ''}`, {
+    itemId: label?.id,
+    name: label?.name,
+    sid: label?.sid,
+    transferId: label?.purchaseDetails?.transferId,
+    transferBatch: label?.purchaseDetails?.transferBatch,
+    count: targets.length,
+    itemIds: targets.map((item) => item.id),
+    before,
+    after: { status: 'purchase', isLongTerm: false },
+    paytonDeltas,
+  })
+  return targets
+}
+
+export function useInventory() {  return {
     getInventoryStats,
     filterInventory,
     editItem,

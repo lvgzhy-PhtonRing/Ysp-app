@@ -18,7 +18,7 @@ export const LOG_REPLAY_CAPABILITY = {
   inventory_delete: CAP.FULL,
   inventory_manual_add: CAP.FULL,
   inventory_edit: CAP.FULL,
-  inventory_unlist: CAP.PARTIAL,
+  inventory_unlist: CAP.FULL,
   inventory_long_term: CAP.PARTIAL,
   inventory_sales_sync: CAP.FULL,
   sales_submit: CAP.FULL,
@@ -303,8 +303,14 @@ const INVERSE_HANDLERS = {
       if (!item) return
       item.status = entry.status
       item.isLongTerm = !!entry.isLongTerm
+      if (entry.owner) item.owner = entry.owner
+      if (entry.transferStatus !== undefined) {
+        if (!item.purchaseDetails) item.purchaseDetails = {}
+        item.purchaseDetails.transferStatus = entry.transferStatus
+      }
       delete item.unlistDetails
     })
+    revertPaytonDeltas(state, d.paytonDeltas)
   },
 
   inventory_long_term: (state, d) => {

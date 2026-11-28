@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import sampleData from '../../__tests__/fixtures/sampleData.json'
 import { loadData, state as store } from '../../data/store'
 import { reconstructAtTime } from '../../data/logReplay'
-import { deleteItem, editItem, filterInventory, getInventoryEditPatch, getInventoryStats, markLongTermInventory, sortInventoryItems, submitManualAdd } from './useInventory'
+import { deleteItem, editItem, filterInventory, getInventoryEditPatch, getInventoryStats, markLongTermInventory, sortInventoryItems, submitManualAdd, unlistItemsToPurchase } from './useInventory'
 
 describe('useInventory logic', () => {
   beforeEach(() => {
@@ -148,6 +148,39 @@ describe('useInventory logic', () => {
     loadData({ items: [{ id: 'p', owner: 'payton', status: 'inventory', cost: 25, isLongTerm: true }] })
     expect(deleteItem('p', { reason: 'mistake' })).toBe(true)
     expect(store.ownerRegistry.payton.pocketBalance).toBe(25)
+  })
+
+  it('restores owner, Payton balance and transfer status when an unlist is rolled back', () => {
+    loadData({
+      items: [
+        { id: 'u', sid: 'JP-1', name: '下架品', owner: 'payton', status: 'inventory', isLongTerm: false, cost: 120,
+          purchaseDetails: { transferStatus: 'completed', transferId: 'T1' } },
+        { id: 'k', sid: 'JP-2', name: '保留品', owner: 'papa', status: 'inventory', cost: 80,
+          purchaseDetails: { transferStatus: 'pending' } },
+      ],
+      ownerRegistry: { papa: {}, payton: { pocketBalance: 0, investBalance: 500, loans: [], accountTransfers: [] } },
+    })
+
+    unlistItemsToPurchase([store.items[0]], { scope: 'current', date: '2026-11-20', source: store.items[0] })
+
+    expect(store.items[0]).toMatchObject({ status: 'purchase', owner: 'papa', isLongTerm: false })
+    expect(store.items[0].purchaseDetails.transferStatus).toBe('completed')
+    expect(store.ownerRegistry.payton.investBalance).toBeCloseTo(620, 6)
+    expect(store.operationLogs[0].type).toBe('inventory_unlist')
+
+    const { state } = reconstructAtTime(
+      { items: store.items, ownerRegistry: store.ownerRegistry },
+      [store.operationLogs[0]],
+    )
+
+    expect(state.items.find((item) => item.id === 'u')).toMatchObject({
+      status: 'inventory',
+      owner: 'payton',
+      isLongTerm: false,
+    })
+    expect(state.items.find((item) => item.id === 'u').purchaseDetails.transferStatus).toBe('completed')
+    expect(state.ownerRegistry.payton.investBalance).toBeCloseTo(500, 6)
+    expect(state.items.find((item) => item.id === 'k').purchaseDetails.transferStatus).toBe('pending')
   })
 
   it('adds every manually entered unit and reverses the matching total on replay', () => {
