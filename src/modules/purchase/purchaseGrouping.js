@@ -51,6 +51,7 @@ export function groupPendingTransferItems(items = [], selectedItemIds = []) {
         batch: item?.batch || '',
         itemIds: [],
         qty: 0,
+        originalPrice: 0,
         preTransferCost: 0,
         transferCoefficient: 0,
         selected: false,
@@ -62,6 +63,7 @@ export function groupPendingTransferItems(items = [], selectedItemIds = []) {
     const row = group._rowsBySid.get(rowKey)
     row.itemIds.push(item?.id)
     row.qty += 1
+    row.originalPrice += Math.max(0, Number(purchaseDetails.originalPrice || 0))
     row.preTransferCost += Number(purchaseDetails.preTransferCost || 0)
     row.transferCoefficient += Number(purchaseDetails.transferCoefficient || 1)
     if (selectedIds.has(item?.id)) row.selected = true

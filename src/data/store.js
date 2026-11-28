@@ -67,7 +67,7 @@ export const FIELD_LABEL_MAP = {
   shop: '销售渠道',
   totalRMB: '总RMB', paymentBatch: '支付批次', paymentAccount: '支付账户',
   exchangeRate: '汇率', originalPrice: '日元原价', domesticShipping: '国内运费',
-  transferCoefficient: '分摊系数',
+  transferCoefficient: '包装系数',
   item: '项目', counterparty: '对方',
   debt: '总负债', wechat: '微信余额', publicExp: '公摊支出',
   unconfirmed: '未确认款', fund: '备用金',
