@@ -17,6 +17,9 @@ import {
   normalizeTransferFeeBreakdown,
   allocateTransferFees,
   editTransferFees,
+  captureGroupEditSnapshot,
+  collectPaytonDeltas,
+  removeEmptyTransferRecord,
 } from './usePurchase'
 import { calcItemCost, calcPreTransferCost } from '../../utils/calc'
 import { getBusinessDate } from '../../utils/businessDate'
@@ -1255,6 +1258,7 @@ function submitEditPurchaseGroup() {
     const nextTransferIdSet = getPurchaseGroupTransferIds(lines, originalById, removedPurchaseRows)
     // 必须在 applyLineToItem 覆盖 purchaseDetails 之前抓快照
     const allocationSnapshot = captureTransferAllocationInputs(editableRows)
+    const reallocTransferIdSet = getTransfersNeedingReallocation(lines, allocationSnapshot, removedPurchaseRows)
 
     // 计算字段变更明细（每个商品的变化以 before/after 分组）
     const groupEditChanges = {}
@@ -1289,6 +1293,15 @@ function submitEditPurchaseGroup() {
         if (line.id) changedItemIds.push(line.id)
       }
     })
+
+    // 回滚快照：字段有变化的商品 + 同转运单里会被重分的其它商品（仍早于任何写入）
+    const affectedIds = new Set(changedItemIds)
+    store.items.forEach((item) => {
+      const transferId = item?.purchaseDetails?.transferId
+      if (transferId && reallocTransferIdSet.has(transferId)) affectedIds.add(item.id)
+    })
+    const groupEditItems = store.items.filter((item) => affectedIds.has(item.id))
+    const groupEditSnapshot = captureGroupEditSnapshot(groupEditItems)
 
     const removedRows = []
     removedPurchaseRows.forEach((row) => {
@@ -1359,8 +1372,7 @@ function submitEditPurchaseGroup() {
       }
     })
 
-    const reallocTransferIdSet = getTransfersNeedingReallocation(lines, allocationSnapshot, removedPurchaseRows)
-
+    const removedTransfers = []
     nextTransferIdSet.forEach((transferId) => {
       if (!reallocTransferIdSet.has(transferId)) return
       const relatedItems = store.items.filter(
@@ -1368,7 +1380,14 @@ function submitEditPurchaseGroup() {
           item?.purchaseDetails?.transferId === transferId &&
           item?.purchaseDetails?.transferStatus === 'completed',
       )
-      if (relatedItems.length === 0) return
+      if (relatedItems.length === 0) {
+        const stillReferenced = store.items.some((item) => item?.purchaseDetails?.transferId === transferId)
+        if (!stillReferenced) {
+          const removed = removeEmptyTransferRecord(transferId)
+          if (removed) removedTransfers.push(removed)
+        }
+        return
+      }
       const transferRecord = store.transfers.find((t) => t?.transferId === transferId)
       if (!transferRecord) return
       allocateTransferFees(relatedItems, transferRecord)
@@ -1389,6 +1408,10 @@ function submitEditPurchaseGroup() {
       itemIds: changedItemIds,
       itemNames: lines.map((l) => l.name).filter(Boolean),
       transferIds: [...nextTransferIdSet],
+      // 回滚快照：商品完整字段、Payton 余额变动、被删空的转运记录
+      itemSnapshots: groupEditSnapshot.itemSnapshots,
+      paytonDeltas: collectPaytonDeltas(groupEditSnapshot.costBefore, groupEditItems),
+      removedTransfers,
     })
     removedRows.forEach((r) => {
       addOperationLog('purchase_delete', '编辑购买组时删除商品: ' + (r.name || r.sid), {

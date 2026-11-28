@@ -8,6 +8,8 @@ import { rollbackSale, submitSell } from '../sales/useSales'
 import {
   allocateTransferFees,
   batchMoveToInventory,
+  captureGroupEditSnapshot,
+  collectPaytonDeltas,
   deletePurchaseItem,
   editTransferFees,
   getTransferItemsForRecord,
@@ -195,6 +197,74 @@ describe('transfer fee allocation across item lifecycle', () => {
       customsDutyCost: 50,
     })
     expectFeeTotalsMatchRecord(record)
+  })
+
+  it('restores items, balances and the transfer record when a group edit is rolled back', () => {
+    const { record } = setupMixedTransfer()
+    batchMoveToInventory(['b'], { b: { owner: 'payton', isLongTerm: false } })
+    const rows = [...store.items]
+    const before = Object.fromEntries(rows.map((item) => [item.id, item.cost]))
+    const snapshot = captureGroupEditSnapshot(rows)
+
+    // 模拟 applyLineToItem：改包装系数与官网原价后重分
+    rows[0].purchaseDetails.transferCoefficient = 3
+    rows[0].purchaseDetails.originalPrice = 3000
+    allocateTransferFees(rows, record)
+    const paytonDeltas = collectPaytonDeltas(snapshot.costBefore, rows)
+    expect(paytonDeltas.invest).not.toBe(0)
+    expect(store.ownerRegistry.payton.investBalance).not.toBeCloseTo(570, 6)
+
+    const log = {
+      id: 'log-group-edit',
+      type: 'purchase_group_edit',
+      time: '2026-11-20T10:00:00.000Z',
+      detail: {
+        purchaseGroupId: 'G1',
+        changes: {},
+        itemSnapshots: snapshot.itemSnapshots,
+        paytonDeltas,
+        removedTransfers: [],
+      },
+    }
+
+    const replayed = reconstructAtTime(store, [log], '2026-11-19T00:00:00.000Z').state
+
+    expect(Object.fromEntries(replayed.items.map((item) => [item.id, item.cost]))).toEqual(before)
+    expect(replayed.ownerRegistry.payton.investBalance).toBeCloseTo(570, 6)
+    expect(replayed.transfers.some((item) => item.transferId === record.transferId)).toBe(true)
+  })
+
+  it('removes the transfer record once its last item is deleted', () => {
+    const { record } = setupMixedTransfer()
+
+    deletePurchaseItem('a')
+    deletePurchaseItem('b')
+    deletePurchaseItem('c')
+
+    expect(store.transfers.some((item) => item.transferId === record.transferId)).toBe(false)
+  })
+
+  it('brings the transfer record back when the last delete is rolled back', () => {
+    const { record } = setupMixedTransfer()
+    deletePurchaseItem('a')
+    deletePurchaseItem('b')
+    deletePurchaseItem('c')
+    const deleteLog = store.operationLogs[0]
+
+    const replayed = reconstructAtTime(store, [deleteLog], '2026-11-01T00:00:00.000Z').state
+
+    expect(replayed.transfers.some((item) => item.transferId === record.transferId)).toBe(true)
+  })
+
+  it('removes the transfer record when an in-stock item was the last one', () => {
+    const { record, c } = setupMixedTransfer()
+    batchMoveToInventory(['c'], { c: { owner: 'papa', isLongTerm: false } })
+    deletePurchaseItem('a')
+    deletePurchaseItem('b')
+
+    deleteItem('c', { reason: 'loss' })
+
+    expect(store.transfers.some((item) => item.transferId === record.transferId)).toBe(false)
   })
 
   it('reallocates after a sale rollback without losing the transfer fee', () => {

@@ -136,8 +136,15 @@ export function collectPaytonDeltas(allocations = [], items = []) {
   return deltas
 }
 
-/** 编辑转运费：写回记录金额、重分到关联商品，并返回回滚所需的快照与余额变动 */
-export function editTransferFees(record, feeData = {}, relatedItems = []) {
+/** 编辑购买组前抓快照：整件商品完整字段 + 每件成本，供回滚还原 */
+export function captureGroupEditSnapshot(items = []) {
+  return {
+    itemSnapshots: (items || []).map((item) => clone(item)),
+    costBefore: (items || []).map((item) => ({ itemId: item?.id, cost: toNumber(item?.cost, 0) })),
+  }
+}
+
+/** 编辑转运费：写回记录金额、重分到关联商品，并返回回滚所需的快照与余额变动 */export function editTransferFees(record, feeData = {}, relatedItems = []) {
   const itemAllocations = snapshotTransferAllocations(relatedItems)
   const fee = normalizeTransferFeeBreakdown(feeData)
   record.logisticsRMB = fee.logisticsRMB
@@ -254,19 +261,29 @@ export function generatePurchaseGroupMetadata({ category, batch, paymentAccount 
   }
 }
 
+/** 转运单已无任何商品时移除该记录，避免留下没有关联商品的孤儿记录 */
+export function removeEmptyTransferRecord(transferId) {
+  if (!transferId) return null
+  const idx = store.transfers.findIndex((record) => record?.transferId === transferId)
+  if (idx < 0) return null
+  const [record] = store.transfers.splice(idx, 1)
+  return clone(record)
+}
+
 export function recalcTransferItemsByTransferId(transferId) {
-  if (!transferId) return
+  if (!transferId) return null
 
   const transfer = store.transfers.find((t) => t?.transferId === transferId)
-  if (!transfer) return
+  if (!transfer) return null
 
   const sameTransferItems = store.items.filter(
     (item) => item?.purchaseDetails?.transferId === transferId,
   )
 
-  if (sameTransferItems.length === 0) return
+  if (sameTransferItems.length === 0) return removeEmptyTransferRecord(transferId)
 
   allocateTransferFees(sameTransferItems, transfer)
+  return null
 }
 
 function todayDate() {
@@ -477,8 +494,10 @@ export function deletePurchaseItem(itemId) {
   store.items.splice(idx, 1)
 
   const paytonDeltas = { pocket: 0, invest: 0 }
+  let removedTransfers = []
   if (transferId) {
-    recalcTransferItemsByTransferId(transferId)
+    const removed = recalcTransferItemsByTransferId(transferId)
+    if (removed) removedTransfers = [removed]
     Object.assign(paytonDeltas, collectPaytonDeltas(itemAllocations, affectedItems))
   }
 
@@ -495,6 +514,8 @@ export function deletePurchaseItem(itemId) {
     // 重分前的分摊快照：回溯时用于还原同转运单其他商品
     itemAllocations,
     paytonDeltas,
+    // 因商品删空而移除的转运记录：回溯时用于恢复
+    removedTransfers,
     ...(groupId ? { groupPriceBefore: groupCostBefore, groupPriceAfter: groupCostAfter } : {}),
   })
   return true

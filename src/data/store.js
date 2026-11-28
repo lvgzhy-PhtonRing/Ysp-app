@@ -1492,6 +1492,8 @@ export function addOperationLog(type, message, detail) {
       var newAllocations = Array.isArray(detail.itemAllocations) ? detail.itemAllocations : []
       var prevDeltas = last.detail.paytonDeltas || {}
       var newDeltas = detail.paytonDeltas || {}
+      var prevTransfers = Array.isArray(last.detail.removedTransfers) ? last.detail.removedTransfers : []
+      var newTransfers = Array.isArray(detail.removedTransfers) ? detail.removedTransfers : []
 
       last.detail = Object.assign({}, last.detail, {
         deletedCount: newCount,
@@ -1503,6 +1505,7 @@ export function addOperationLog(type, message, detail) {
           pocket: Number(prevDeltas.pocket || 0) + Number(newDeltas.pocket || 0),
           invest: Number(prevDeltas.invest || 0) + Number(newDeltas.invest || 0),
         },
+        removedTransfers: newTransfers.concat(prevTransfers),
       })
       last.message = '删除商品: ' + (detail.name || '') + ' x' + newCount
       last.time = new Date().toISOString()

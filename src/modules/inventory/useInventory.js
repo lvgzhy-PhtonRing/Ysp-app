@@ -204,8 +204,10 @@ export function deleteItem(itemId, options = {}) {
     paytonDeltas[account] += toNumber(target.cost)
   }
   store.items.splice(idx, 1)
+  let removedTransfers = []
   if (transferId) {
-    recalcTransferItemsByTransferId(transferId)
+    const removed = recalcTransferItemsByTransferId(transferId)
+    if (removed) removedTransfers = [removed]
     Object.assign(paytonDeltas, collectPaytonDeltas(itemAllocations, affectedItems))
   }
   saveToLocalStorage()
@@ -218,6 +220,7 @@ export function deleteItem(itemId, options = {}) {
     // 重分前的分摊快照：回溯时用于还原同转运单其他商品
     itemAllocations,
     paytonDeltas,
+    removedTransfers,
   })
   return true
 }
