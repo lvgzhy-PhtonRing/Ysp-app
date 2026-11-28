@@ -22,7 +22,7 @@ import { getBusinessDate } from '../../utils/businessDate'
 import { comparePurchaseItemsDesc, getItemCreationOrder } from '../../utils/itemIdentity'
 import { addOperationLog, clone, formatChangesSummary, saveToLocalStorage, state as store } from '../../data/store'
 import { CATEGORY_BATCHES } from './purchaseOptions'
-import { getPurchaseGroupKey, getPurchaseGroupTransferIds, groupPendingTransferItems } from './purchaseGrouping'
+import { getPurchaseGroupKey, getPurchaseGroupTransferIds, getTransfersNeedingReallocation, groupPendingTransferItems } from './purchaseGrouping'
 import {
   createInventoryAssignmentRows,
   setInventoryAssignmentOwner,
@@ -385,7 +385,8 @@ const totalSelectedOriginalPrice = computed(() => {
   const selected = new Set(selectedItemIds.value)
   return filteredTransferItems.value.reduce((sum, item) => {
     if (!selected.has(item.id)) return sum
-    return sum + Math.max(0, Number(item.purchaseDetails?.originalPrice || 0))
+    const price = Number(item.purchaseDetails?.originalPrice || 0)
+    return sum + (Number.isFinite(price) ? Math.max(0, price) : 0)
   }, 0)
 })
 
@@ -1355,7 +1356,10 @@ function submitEditPurchaseGroup() {
       }
     })
 
+    const reallocTransferIdSet = getTransfersNeedingReallocation(lines, originalById, removedPurchaseRows)
+
     nextTransferIdSet.forEach((transferId) => {
+      if (!reallocTransferIdSet.has(transferId)) return
       const relatedItems = store.items.filter(
         (item) =>
           item?.purchaseDetails?.transferId === transferId &&
@@ -2050,7 +2054,9 @@ watch(purchaseViewCategory, () => {
             <div>海关关税按官网原价分摊</div>
           </div>
           <div class="mt-2 text-[12px] text-gray-500" v-if="totalSelectedCoefficient > 0">
-            转运总费用: {{ fmtMoney(transferFormTotalRMB) }} ¥ · 转运物流 {{ fmtMoney(Number(transferForm.logisticsRMB || 0)) }} 按包装系数合计 {{ totalSelectedCoefficient }} 分摊 · 海关关税 {{ fmtMoney(Number(transferForm.customsDutyRMB || 0)) }} 按官网原价合计 {{ fmtNum(totalSelectedOriginalPrice) }} 分摊
+            转运总费用: {{ fmtMoney(transferFormTotalRMB) }} ¥ · 转运物流 {{ fmtMoney(Number(transferForm.logisticsRMB || 0)) }} 按包装系数合计 {{ totalSelectedCoefficient }} 分摊 · 海关关税 {{ fmtMoney(Number(transferForm.customsDutyRMB || 0)) }} {{ totalSelectedOriginalPrice > 0
+              ? `按官网原价合计 ${fmtNum(totalSelectedOriginalPrice)} 分摊`
+              : '未填官网原价，改按包装系数分摊' }}
           </div>
         </div>
 

@@ -90,3 +90,22 @@ export function getPurchaseGroupTransferIds(lines, originalById, removedRows) {
   }
   return ids
 }
+
+/** 只有分摊依据（包装系数 / 官网原价）真的变化，或该转运单有商品被删除时，才需要重算分摊 */
+export function getTransfersNeedingReallocation(lines, originalById, removedRows) {
+  const ids = new Set()
+  for (const line of lines) {
+    const purchaseDetails = line?.id ? originalById.get(line.id)?.purchaseDetails : null
+    if (!purchaseDetails?.transferId) continue
+    const coefficientChanged =
+      Number(purchaseDetails.transferCoefficient || 1) !== Number(line.transferCoefficient || 1)
+    const originalPriceChanged =
+      Number(purchaseDetails.originalPrice || 0) !== Number(line.originalPrice || 0)
+    if (coefficientChanged || originalPriceChanged) ids.add(purchaseDetails.transferId)
+  }
+  for (const row of removedRows) {
+    const id = row.purchaseDetails?.transferId
+    if (id) ids.add(id)
+  }
+  return ids
+}
