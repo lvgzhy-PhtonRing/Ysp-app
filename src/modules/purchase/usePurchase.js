@@ -108,6 +108,45 @@ export function allocateTransferFees(items = [], record = {}) {
   return { totalCoefficients, totalOriginalPrice }
 }
 
+/** 分摊前快照，用于操作日志回滚时还原每件商品的分摊与成本 */
+export function snapshotTransferAllocations(items = []) {
+  return (items || []).map((item) => ({
+    itemId: item?.id,
+    cost: toNumber(item?.cost, 0),
+    preTransferCost: toNumber(item?.purchaseDetails?.preTransferCost, 0),
+    transferLogisticsCost: toNumber(item?.purchaseDetails?.transferLogisticsCost, 0),
+    customsDutyCost: toNumber(item?.purchaseDetails?.customsDutyCost, 0),
+    transferCost: toNumber(item?.purchaseDetails?.transferCost, 0),
+  }))
+}
+
+/** 重分后 Payton 余额的实际变动（旧成本 - 新成本），按账户汇总 */
+export function collectPaytonDeltas(allocations = [], items = []) {
+  const deltas = { pocket: 0, invest: 0 }
+  const byId = new Map((items || []).map((item) => [item?.id, item]))
+  ;(allocations || []).forEach((entry) => {
+    const item = byId.get(entry?.itemId)
+    // 与 setPurchaseItemCost 一致：只有已进入库存/已售/已下架的商品才占用 Payton 余额
+    const account = ['inventory', 'sold', 'unlisted'].includes(item?.status)
+      ? getPaytonAccountForItem(item)
+      : null
+    if (!account) return
+    deltas[account] += toNumber(entry?.cost, 0) - toNumber(item?.cost, 0)
+  })
+  return deltas
+}
+
+/** 编辑转运费：写回记录金额、重分到关联商品，并返回回滚所需的快照与余额变动 */
+export function editTransferFees(record, feeData = {}, relatedItems = []) {
+  const itemAllocations = snapshotTransferAllocations(relatedItems)
+  const fee = normalizeTransferFeeBreakdown(feeData)
+  record.logisticsRMB = fee.logisticsRMB
+  record.customsDutyRMB = fee.customsDutyRMB
+  record.totalRMB = fee.totalRMB
+  allocateTransferFees(relatedItems, record)
+  return { itemAllocations, paytonDeltas: collectPaytonDeltas(itemAllocations, relatedItems) }
+}
+
 export function setPurchaseItemCost(item, cost) {
   const nextCost = toNumber(cost)
   const account = ['inventory', 'sold', 'unlisted'].includes(item.status) ? getPaytonAccountForItem(item) : null
@@ -215,7 +254,7 @@ export function generatePurchaseGroupMetadata({ category, batch, paymentAccount 
   }
 }
 
-function recalcTransferItemsByTransferId(transferId) {
+export function recalcTransferItemsByTransferId(transferId) {
   if (!transferId) return
 
   const transfer = store.transfers.find((t) => t?.transferId === transferId)
@@ -430,11 +469,17 @@ export function deletePurchaseItem(itemId) {
   const transferId = target?.purchaseDetails?.transferId
   const groupId = String(target?.purchaseDetails?.purchaseGroupId || '').trim()
   const groupCostBefore = groupId ? computeGroupCost(groupId) : null
+  const affectedItems = transferId
+    ? store.items.filter((x) => x.id !== itemId && x?.purchaseDetails?.transferId === transferId)
+    : []
+  const itemAllocations = snapshotTransferAllocations(affectedItems)
 
   store.items.splice(idx, 1)
 
+  const paytonDeltas = { pocket: 0, invest: 0 }
   if (transferId) {
     recalcTransferItemsByTransferId(transferId)
+    Object.assign(paytonDeltas, collectPaytonDeltas(itemAllocations, affectedItems))
   }
 
   saveToLocalStorage()
@@ -447,6 +492,9 @@ export function deletePurchaseItem(itemId) {
     purchaseGroupId: groupId,
     // 完整商品快照：回溯时用于还原被删除的采购商品
     deletedItems: target ? [clone(target)] : [],
+    // 重分前的分摊快照：回溯时用于还原同转运单其他商品
+    itemAllocations,
+    paytonDeltas,
     ...(groupId ? { groupPriceBefore: groupCostBefore, groupPriceAfter: groupCostAfter } : {}),
   })
   return true

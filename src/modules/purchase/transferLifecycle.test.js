@@ -9,6 +9,7 @@ import {
   allocateTransferFees,
   batchMoveToInventory,
   deletePurchaseItem,
+  editTransferFees,
   getTransferItemsForRecord,
   submitTransfer,
 } from './usePurchase'
@@ -209,16 +210,18 @@ describe('transfer fee allocation across item lifecycle', () => {
     expectFeeTotalsMatchRecord(record)
   })
 
-  it.fails('restores every item allocation when a transfer fee edit is rolled back (known gap)', () => {
+  it('restores every item allocation when a transfer fee edit is rolled back', () => {
     const { record } = setupMixedTransfer()
-    const before = getTransferItemsForRecord(record, store.items).map((item) => ({
-      id: item.id,
-      cost: item.cost,
-      logistics: item.purchaseDetails.transferLogisticsCost,
-      duty: item.purchaseDetails.customsDutyCost,
-    }))
+    batchMoveToInventory(['b'], { b: { owner: 'payton', isLongTerm: false } })
+    const related = getTransferItemsForRecord(record, store.items)
+    const before = related.map((item) => [item.id, item.cost])
+    expect(store.ownerRegistry.payton.investBalance).toBeCloseTo(570, 6)
 
-    editTransferAmounts(record, 0, 1800)
+    const payload = editTransferFees(record, { logisticsRMB: 0, customsDutyRMB: 1800 }, related)
+    expect(record.customsDutyRMB).toBe(1800)
+    expect(related[0].cost).toBeCloseTo(300, 6)
+    expect(store.ownerRegistry.payton.investBalance).toBeCloseTo(400, 6)
+
     const log = {
       id: 'log-1',
       type: 'purchase_transfer_edit',
@@ -230,26 +233,72 @@ describe('transfer fee allocation across item lifecycle', () => {
           转运物流: { before: 90, after: 0 },
           海关关税: { before: 900, after: 1800 },
         },
+        ...payload,
       },
     }
 
     const replayed = reconstructAtTime(store, [log], '2026-11-19T00:00:00.000Z').state
-    const replayedItems = getTransferItemsForRecord(replayed.transfers[0], replayed.items)
+    const restored = getTransferItemsForRecord(replayed.transfers[0], replayed.items)
 
     expect(replayed.transfers[0].customsDutyRMB).toBe(900)
-    expect(replayedItems.map((item) => [item.id, item.cost, item.purchaseDetails.transferLogisticsCost, item.purchaseDetails.customsDutyCost]))
-      .toEqual(before.map((item) => [item.id, item.cost, item.logistics, item.duty]))
+    expect(Object.fromEntries(restored.map((item) => [item.id, item.cost]))).toEqual(
+      Object.fromEntries(before),
+    )
+    expect(replayed.ownerRegistry.payton.investBalance).toBeCloseTo(570, 6)
   })
 
-  it.fails('inventory delete should reallocate the deleted share (known gap)', () => {
-    const { record } = setupMixedTransfer()
+  it('reallocates the remaining items when an in-stock item is deleted from inventory', () => {
+    const { record, b } = setupMixedTransfer()
     batchMoveToInventory(['a', 'b'], {
       a: { owner: 'papa', isLongTerm: false },
-      b: { owner: 'papa', isLongTerm: false },
+      b: { owner: 'payton', isLongTerm: false },
     })
+    expect(b.cost).toBeCloseTo(430, 6)
+    expect(store.ownerRegistry.payton.investBalance).toBeCloseTo(570, 6)
 
     deleteItem('a', { reason: 'mistake' })
 
+    expect(b.cost).toBeCloseTo(470, 6)
+    expect(store.ownerRegistry.payton.investBalance).toBeCloseTo(530, 6)
     expectFeeTotalsMatchRecord(record)
+  })
+
+  it('restores every item allocation when a purchase delete is rolled back', () => {
+    const { record } = setupMixedTransfer()
+    const before = getTransferItemsForRecord(record, store.items).map((item) => [item.id, item.cost])
+
+    deletePurchaseItem('a')
+    const deleteLog = store.operationLogs[0]
+    expect(deleteLog.type).toBe('purchase_delete')
+
+    const replayed = reconstructAtTime(store, [deleteLog], '2026-11-01T00:00:00.000Z').state
+    const restored = getTransferItemsForRecord(replayed.transfers[0], replayed.items)
+
+    expect(Object.fromEntries(restored.map((item) => [item.id, item.cost]))).toEqual(
+      Object.fromEntries(before),
+    )
+  })
+
+  it('restores every item allocation when an inventory delete is rolled back', () => {
+    const { record, b } = setupMixedTransfer()
+    batchMoveToInventory(['a', 'b'], {
+      a: { owner: 'papa', isLongTerm: false },
+      b: { owner: 'payton', isLongTerm: false },
+    })
+    const moveLog = store.operationLogs[0]
+
+    deleteItem('a', { reason: 'mistake' })
+    const deleteLog = store.operationLogs[0]
+    expect(deleteLog.type).toBe('inventory_delete')
+
+    const replayed = reconstructAtTime(store, [deleteLog], '2026-11-01T00:00:00.000Z').state
+    const restored = replayed.items.find((item) => item.id === 'a')
+    const kept = replayed.items.find((item) => item.id === 'b')
+
+    expect(restored.cost).toBeCloseTo(230, 6)
+    expect(kept.cost).toBeCloseTo(430, 6)
+    expect(replayed.ownerRegistry.payton.investBalance).toBeCloseTo(570, 6)
+    expect(moveLog.type).toBe('purchase_batch_to_inventory')
+    expect(record.logisticsRMB).toBe(90)
   })
 })

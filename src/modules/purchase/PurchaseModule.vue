@@ -16,6 +16,7 @@ import {
   getDomesticPurchaseTotal,
   normalizeTransferFeeBreakdown,
   allocateTransferFees,
+  editTransferFees,
 } from './usePurchase'
 import { calcItemCost, calcPreTransferCost } from '../../utils/calc'
 import { getBusinessDate } from '../../utils/businessDate'
@@ -1501,15 +1502,11 @@ function submitEditTransfer() {
   isSubmittingEditTransfer.value = true
   try {
     record.date = editTransferForm.date
-    const transferFee = normalizeTransferFeeBreakdown(editTransferForm)
-    record.logisticsRMB = transferFee.logisticsRMB
-    record.customsDutyRMB = transferFee.customsDutyRMB
-    record.totalRMB = transferFee.totalRMB
     record.paymentAccount = editTransferForm.paymentAccount
     record.company = editTransferForm.company
     record.itemIds = relatedItems.map((item) => item.id)
 
-    allocateTransferFees(relatedItems, record)
+    const allocationPayload = editTransferFees(record, editTransferForm, relatedItems)
 
     saveToLocalStorage()
     const changes = {}
@@ -1524,6 +1521,8 @@ function submitEditTransfer() {
       transferId: record.transferId,
       totalRMB: record.totalRMB,
       changes: changes,
+      // 回滚时用于还原每件商品的成本与分摊、Payton 余额
+      ...allocationPayload,
     })
     showEditTransferModal.value = false
   } finally {

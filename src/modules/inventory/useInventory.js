@@ -4,6 +4,11 @@ import { addOperationLog, clone, formatChangesSummary, saveToLocalStorage, state
 import { createItemIdentity } from '../../utils/itemIdentity'
 import { getBusinessDate } from '../../utils/businessDate'
 import { adjustPaytonBalance, getPaytonAccountForItem } from '../payton-finance/usePaytonFinance'
+import {
+  collectPaytonDeltas,
+  recalcTransferItemsByTransferId,
+  snapshotTransferAllocations,
+} from '../purchase/usePurchase'
 
 function toNumber(value, fallback = 0) {
   const n = Number(value)
@@ -187,8 +192,22 @@ export function deleteItem(itemId, options = {}) {
   const target = store.items[idx]
   const reason = typeof options === 'string' ? options : options.reason
   const account = getPaytonAccountForItem(target)
-  if (account && ['mistake', 'duplicate'].includes(reason)) adjustPaytonBalance(account, toNumber(target.cost))
+  const transferId = target?.purchaseDetails?.transferId
+  const affectedItems = transferId
+    ? store.items.filter((x) => x.id !== itemId && x?.purchaseDetails?.transferId === transferId)
+    : []
+  const itemAllocations = snapshotTransferAllocations(affectedItems)
+  const paytonDeltas = { pocket: 0, invest: 0 }
+
+  if (account && ['mistake', 'duplicate'].includes(reason)) {
+    adjustPaytonBalance(account, toNumber(target.cost))
+    paytonDeltas[account] += toNumber(target.cost)
+  }
   store.items.splice(idx, 1)
+  if (transferId) {
+    recalcTransferItemsByTransferId(transferId)
+    Object.assign(paytonDeltas, collectPaytonDeltas(itemAllocations, affectedItems))
+  }
   saveToLocalStorage()
   addOperationLog('inventory_delete', '删除商品: ' + (target ? target.name : itemId), {
     name: target ? target.name : '',
@@ -196,6 +215,9 @@ export function deleteItem(itemId, options = {}) {
     itemId: itemId,
     // 完整商品快照：回溯时用于还原被删除的商品
     deletedItems: target ? [clone(target)] : [],
+    // 重分前的分摊快照：回溯时用于还原同转运单其他商品
+    itemAllocations,
+    paytonDeltas,
   })
   return true
 }

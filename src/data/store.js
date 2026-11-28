@@ -1487,12 +1487,22 @@ export function addOperationLog(type, message, detail) {
       // 完整商品对象随合并一起累加（回溯时用于还原被删除的商品）
       var prevItems = Array.isArray(last.detail.deletedItems) ? last.detail.deletedItems : (last.detail.item ? [last.detail.item] : [])
       var newItems = Array.isArray(detail.deletedItems) ? detail.deletedItems : []
+      // 分摊快照按「新在前」串联：回放按时间倒序应用，最早快照最终生效
+      var prevAllocations = Array.isArray(last.detail.itemAllocations) ? last.detail.itemAllocations : []
+      var newAllocations = Array.isArray(detail.itemAllocations) ? detail.itemAllocations : []
+      var prevDeltas = last.detail.paytonDeltas || {}
+      var newDeltas = detail.paytonDeltas || {}
 
       last.detail = Object.assign({}, last.detail, {
         deletedCount: newCount,
         deletedItemIds: prevIds.concat([detail.itemId || detail.sid]),
         deletedNames: prevNames.concat([detail.name || '']),
         deletedItems: prevItems.concat(newItems),
+        itemAllocations: newAllocations.concat(prevAllocations),
+        paytonDeltas: {
+          pocket: Number(prevDeltas.pocket || 0) + Number(newDeltas.pocket || 0),
+          invest: Number(prevDeltas.invest || 0) + Number(newDeltas.invest || 0),
+        },
       })
       last.message = '删除商品: ' + (detail.name || '') + ' x' + newCount
       last.time = new Date().toISOString()

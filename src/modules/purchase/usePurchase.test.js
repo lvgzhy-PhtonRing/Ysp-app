@@ -89,6 +89,14 @@ describe('usePurchase logic', () => {
     expect(store.items[1].purchaseDetails.customsDutyCost).toBe(40)
   })
 
+  it('ignores Payton items outside inventory when collecting balance changes', () => {
+    const allocations = [{ itemId: 'p', cost: 100 }]
+    const items = [{ id: 'p', status: 'purchase', owner: 'payton', isLongTerm: false, cost: 120 }]
+    expect(purchase.collectPaytonDeltas(allocations, items)).toEqual({ pocket: 0, invest: 0 })
+    items[0].status = 'inventory'
+    expect(purchase.collectPaytonDeltas(allocations, items)).toEqual({ pocket: 0, invest: -20 })
+  })
+
   it('test1 addPurchaseItem', () => {
     loadData(sampleData)
     const before = store.items.length
