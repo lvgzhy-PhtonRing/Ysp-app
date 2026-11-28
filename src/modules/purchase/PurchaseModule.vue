@@ -22,7 +22,7 @@ import { getBusinessDate } from '../../utils/businessDate'
 import { comparePurchaseItemsDesc, getItemCreationOrder } from '../../utils/itemIdentity'
 import { addOperationLog, clone, formatChangesSummary, saveToLocalStorage, state as store } from '../../data/store'
 import { CATEGORY_BATCHES } from './purchaseOptions'
-import { getPurchaseGroupKey, getPurchaseGroupTransferIds, getTransfersNeedingReallocation, groupPendingTransferItems } from './purchaseGrouping'
+import { captureTransferAllocationInputs, getPurchaseGroupKey, getPurchaseGroupTransferIds, getTransfersNeedingReallocation, groupPendingTransferItems } from './purchaseGrouping'
 import {
   createInventoryAssignmentRows,
   setInventoryAssignmentOwner,
@@ -1252,6 +1252,8 @@ function submitEditPurchaseGroup() {
     const retainedIds = new Set(lines.map((line) => line.id))
     const removedPurchaseRows = purchaseRows.filter((row) => !retainedIds.has(row.id))
     const nextTransferIdSet = getPurchaseGroupTransferIds(lines, originalById, removedPurchaseRows)
+    // 必须在 applyLineToItem 覆盖 purchaseDetails 之前抓快照
+    const allocationSnapshot = captureTransferAllocationInputs(editableRows)
 
     // 计算字段变更明细（每个商品的变化以 before/after 分组）
     const groupEditChanges = {}
@@ -1356,7 +1358,7 @@ function submitEditPurchaseGroup() {
       }
     })
 
-    const reallocTransferIdSet = getTransfersNeedingReallocation(lines, originalById, removedPurchaseRows)
+    const reallocTransferIdSet = getTransfersNeedingReallocation(lines, allocationSnapshot, removedPurchaseRows)
 
     nextTransferIdSet.forEach((transferId) => {
       if (!reallocTransferIdSet.has(transferId)) return

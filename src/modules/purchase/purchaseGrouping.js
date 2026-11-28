@@ -91,17 +91,24 @@ export function getPurchaseGroupTransferIds(lines, originalById, removedRows) {
   return ids
 }
 
+/** 在编辑前抓取分摊依据快照：编辑会就地覆盖 purchaseDetails，事后比较会永远相等 */
+export function captureTransferAllocationInputs(items = []) {
+  return new Map((items || []).map((item) => [item?.id, {
+    transferId: item?.purchaseDetails?.transferId || '',
+    coefficient: Number(item?.purchaseDetails?.transferCoefficient || 1),
+    originalPrice: Number(item?.purchaseDetails?.originalPrice || 0),
+  }]))
+}
+
 /** 只有分摊依据（包装系数 / 官网原价）真的变化，或该转运单有商品被删除时，才需要重算分摊 */
-export function getTransfersNeedingReallocation(lines, originalById, removedRows) {
+export function getTransfersNeedingReallocation(lines, snapshot, removedRows) {
   const ids = new Set()
   for (const line of lines) {
-    const purchaseDetails = line?.id ? originalById.get(line.id)?.purchaseDetails : null
-    if (!purchaseDetails?.transferId) continue
-    const coefficientChanged =
-      Number(purchaseDetails.transferCoefficient || 1) !== Number(line.transferCoefficient || 1)
-    const originalPriceChanged =
-      Number(purchaseDetails.originalPrice || 0) !== Number(line.originalPrice || 0)
-    if (coefficientChanged || originalPriceChanged) ids.add(purchaseDetails.transferId)
+    const before = line?.id ? snapshot?.get(line.id) : null
+    if (!before?.transferId) continue
+    const coefficientChanged = before.coefficient !== Number(line.transferCoefficient || 1)
+    const originalPriceChanged = before.originalPrice !== Number(line.originalPrice || 0)
+    if (coefficientChanged || originalPriceChanged) ids.add(before.transferId)
   }
   for (const row of removedRows) {
     const id = row.purchaseDetails?.transferId
