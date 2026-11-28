@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildAlipayBreakdown,
   calcAlipayBalance,
+  calcCustomsDutyCost,
   calcItemCost,
   calcPreTransferCost,
   calcProfit,
@@ -24,6 +25,18 @@ describe('calc utilities', () => {
 
   it('calcTransferCost should allocate by coefficient', () => {
     expect(calcTransferCost(100, 2, 5)).toBeCloseTo(40, 6)
+  })
+
+  it('calcCustomsDutyCost should allocate by original price', () => {
+    expect(calcCustomsDutyCost(100, 10, 100)).toBeCloseTo(10, 6)
+    expect(calcCustomsDutyCost(100, 1, 100)).toBeCloseTo(1, 6)
+    expect(calcCustomsDutyCost(100, 0, 100)).toBe(0)
+  })
+
+  it('calcCustomsDutyCost should return 0 when total original price is unusable', () => {
+    expect(calcCustomsDutyCost(100, 10, 0)).toBe(0)
+    expect(calcCustomsDutyCost(100, 10, -5)).toBe(0)
+    expect(calcCustomsDutyCost(0, 10, 100)).toBe(0)
   })
 
   it('calcItemCost should sum costs', () => {
