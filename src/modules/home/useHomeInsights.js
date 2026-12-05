@@ -78,6 +78,9 @@ export function getBatchReturnStats(items = []) {
 
   const allCostMap = {}
   const allCategoryCostMap = {}
+  const remainingStockMap = {}
+  const remainingStockCategoryMap = {}
+  let allRemainingStockValue = 0
   items.forEach((item) => {
     const key = `${item?.category}|${item?.batch}`
     if (item?.category && !categoryMap[item.category]) {
@@ -92,6 +95,12 @@ export function getBatchReturnStats(items = []) {
         totalCost: 0,
         revenue: 0,
       }
+    }
+    if (item?.status === 'inventory' || item?.status === 'purchase') {
+      const value = Number(item?.cost || 0)
+      remainingStockMap[key] = (remainingStockMap[key] || 0) + value
+      remainingStockCategoryMap[item?.category] = (remainingStockCategoryMap[item?.category] || 0) + value
+      allRemainingStockValue += value
     }
   })
 
@@ -111,10 +120,12 @@ export function getBatchReturnStats(items = []) {
 
   Object.keys(batchMap).forEach((key) => {
     batchMap[key].totalCost = Number(allCostMap[key] || 0)
+    batchMap[key].remainingStockValue = Number(remainingStockMap[key] || 0)
   })
 
   Object.keys(categoryMap).forEach((cat) => {
     categoryMap[cat].totalCost = Number(allCategoryCostMap[cat] || 0)
+    categoryMap[cat].remainingStockValue = Number(remainingStockCategoryMap[cat] || 0)
   })
 
   const categoryResults = Object.values(categoryMap)
@@ -167,6 +178,7 @@ export function getBatchReturnStats(items = []) {
     batch: '',
     totalCost: allTotalCost,
     revenue: allRevenue,
+    remainingStockValue: allRemainingStockValue,
     rate: allTotalCost > 0 ? (allRevenue / allTotalCost) * 100 : 0,
     isCategory: false,
     isSummary: true,

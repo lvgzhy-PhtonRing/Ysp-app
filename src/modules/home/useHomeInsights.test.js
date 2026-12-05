@@ -41,6 +41,21 @@ describe('home insights owner-independent views', () => {
     expect(result.find((row) => row.isSummary).revenue).toBe(129)
   })
 
+  it('sums remaining stock value from long-term, short-term and purchase items per batch', () => {
+    const items = [
+      { id: 'long', owner: 'papa', status: 'inventory', isLongTerm: true, category: '日淘', batch: '26a批', cost: 10 },
+      { id: 'short', owner: 'payton', status: 'inventory', isLongTerm: false, category: '日淘', batch: '26a批', cost: 20 },
+      { id: 'buying', owner: 'papa', status: 'purchase', category: '日淘', batch: '26a批', cost: 30 },
+      { id: 'sold', owner: 'papa', status: 'sold', category: '日淘', batch: '26a批', cost: 40, saleDetails: { price: 60 } },
+    ]
+
+    const result = getBatchReturnStats(items)
+
+    expect(result.find((row) => row.category === '日淘' && row.batch === '26a批').remainingStockValue).toBe(60)
+    expect(result.find((row) => row.isCategory && row.category === '日淘').remainingStockValue).toBe(60)
+    expect(result.find((row) => row.isSummary).remainingStockValue).toBe(60)
+  })
+
   it('describes per-item transfer logistics and customs duty for any status', () => {
     expect(describeTransferBreakdown({ transferLogisticsCost: 21.44, customsDutyCost: 24.46, transferCost: 45.9 })).toEqual({
       hasTransfer: true,
